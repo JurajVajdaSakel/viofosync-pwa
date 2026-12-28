@@ -243,12 +243,20 @@ def scan(db: Database, destination: str, grouping: str, hub=None, loop=None) -> 
             # off a full duration re-sweep, GPS re-exam and thumb regen. So
             # never prune on an empty scan when the index still holds rows.
             if seen_paths:
-                placeholders = ",".join("?" * len(seen_paths))
                 c.execute(
-                    f"DELETE FROM clip_index "
-                    f"WHERE path NOT IN ({placeholders})",
-                    seen_paths,
+                    "CREATE TEMP TABLE IF NOT EXISTS _seen_paths "
+                    "(path TEXT PRIMARY KEY)"
                 )
+                c.execute("DELETE FROM _seen_paths")
+                c.executemany(
+                    "INSERT OR IGNORE INTO _seen_paths(path) VALUES (?)",
+                    ((p,) for p in seen_paths),
+                )
+                c.execute(
+                    "DELETE FROM clip_index "
+                    "WHERE path NOT IN (SELECT path FROM _seen_paths)"
+                )
+                c.execute("DROP TABLE _seen_paths")
             else:
                 existing = c.execute(
                     "SELECT COUNT(*) FROM clip_index"

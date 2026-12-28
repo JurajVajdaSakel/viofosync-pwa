@@ -481,7 +481,14 @@ def create_app() -> FastAPI:
             html_path = os.path.join(STATIC_DIR, "index.html")
             with open(html_path, encoding="utf-8") as f:
                 html = f.read()
-            for asset in ("app.js", "styles.css", "light.css"):
+            for asset in (
+                "app.js",
+                "timeline.js",
+                "styles.css",
+                "light.css",
+                "vendor/leaflet/leaflet.css",
+                "vendor/leaflet/leaflet.js",
+            ):
                 asset_path = os.path.join(STATIC_DIR, asset)
                 try:
                     stamp = int(os.path.getmtime(asset_path))

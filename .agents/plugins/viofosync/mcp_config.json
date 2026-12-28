@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "angular-cli": {
+      "command": "node",
+      "args": [
+        "-e",
+        "const path=require('node:path'),cp=require('node:child_process');const root=process.env.PLUGIN_ROOT?path.resolve(process.env.PLUGIN_ROOT,'..','..','..'):process.cwd();const bin=process.platform==='win32'?'npx.cmd':'npx';cp.spawn(bin,['-y','@angular/cli','mcp','--root',root],{cwd:root,stdio:'inherit'}).on('exit',c=>process.exit(c??0));"
+      ]
+    },
+    "fallow": {
+      "command": "node",
+      "args": [
+        "-e",
+        "const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),cp=require('node:child_process');const root=process.env.PLUGIN_ROOT?path.resolve(process.env.PLUGIN_ROOT,'..','..','..'):process.cwd();const nvmBin=path.join(os.homedir(),'.nvm/versions/node/v24.16.0/bin/fallow-mcp');const isWin=process.platform==='win32';const spawnSpec=fs.existsSync(nvmBin)?[nvmBin,[]]:[isWin?'npx.cmd':'npx',['-y','fallow-mcp']];const child=cp.spawn(spawnSpec[0],spawnSpec[1],{cwd:root,stdio:'inherit'});child.on('error',()=>{const fallback=cp.spawn(isWin?'npx.cmd':'npx',['-y','fallow-mcp'],{cwd:root,stdio:'inherit'});fallback.on('exit',c=>process.exit(c??0));});child.on('exit',c=>process.exit(c??0));"
+      ]
+    }
+  }
+}

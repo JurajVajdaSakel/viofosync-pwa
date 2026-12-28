@@ -50,27 +50,33 @@ JOIN_LETTER_FOR_TYPE = {
 }
 
 _PARTNERS = [c.channel for c in CAMERAS if c.channel != "front"]
+_NON_REAR_PARTNERS = [c.channel for c in CAMERAS if c.channel not in ("front", "rear")]
 
 # job type -> the non-front slot it pairs with
-PIP_PARTNER_FOR_TYPE = {"pip": "rear"} | {
-    f"pip_{ch}": ch for ch in _PARTNERS
-}
+PIP_PARTNER_FOR_TYPE = (
+    {"pip": "rear"}
+    | {f"pip_front_{ch}": ch for ch in _NON_REAR_PARTNERS}
+    | {f"pip_{ch}": ch for ch in _PARTNERS}
+)
 
 # job type -> which side is fullscreen
-PIP_MAIN_FOR_TYPE = {"pip": "front"} | {
-    f"pip_{ch}": ch for ch in _PARTNERS
-}
+PIP_MAIN_FOR_TYPE = (
+    {"pip": "front"}
+    | {f"pip_front_{ch}": "front" for ch in _NON_REAR_PARTNERS}
+    | {f"pip_{ch}": ch for ch in _PARTNERS}
+)
 
 # Everything enqueue()/the route accept, except "timeline" which has
 # its own entry point.
 EXPORT_JOB_TYPES = (*JOIN_LETTER_FOR_TYPE, *PIP_PARTNER_FOR_TYPE)
 
 # Export job type -> camera label used in the filename.
-LABEL_FOR_TYPE = {
-    f"join_{c.channel}": c.channel for c in CAMERAS
-} | {"pip": "pip-front"} | {
-    f"pip_{ch}": f"pip-{ch}" for ch in _PARTNERS
-}
+LABEL_FOR_TYPE = (
+    {f"join_{c.channel}": c.channel for c in CAMERAS}
+    | {"pip": "pip-front"}
+    | {f"pip_front_{ch}": f"pip-front-{ch}" for ch in _NON_REAR_PARTNERS}
+    | {f"pip_{ch}": f"pip-{ch}" for ch in _PARTNERS}
+)
 
 
 _INSTANCE_SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")

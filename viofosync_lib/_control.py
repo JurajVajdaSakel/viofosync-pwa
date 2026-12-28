@@ -251,14 +251,18 @@ def base_url(address: str) -> str:
 
 # The camera serves one HTTP request at a time and drops a concurrent one,
 # which the Camera page provokes (GPS polling alongside settings
-# reads/writes). Serialise every control request in this process.
+# reads/writes). Serialise every control request in this process AND acquire
+# the shared Novatek HTTP semaphore so control + GPS triage never exceed the
+# daemon's ~3 concurrent connection limit.
 _HTTP_LOCK = threading.Lock()
 
 
 def _http_get(url: str) -> str:
+    from ._protocol import CAMERA_HTTP_SEM
+
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
-        with _HTTP_LOCK, urllib.request.urlopen(
+        with _HTTP_LOCK, CAMERA_HTTP_SEM, urllib.request.urlopen(
                 req, timeout=HTTP_TIMEOUT) as resp:
             return resp.read().decode("utf-8", errors="replace")
     except (urllib.error.URLError, socket.timeout, http.client.HTTPException,
@@ -364,6 +368,7 @@ def read_info(address: str) -> dict:
             "front": sensors.get("FrontSensor"),
             "interior": sensors.get("InteriorSensor"),
             "rear": sensors.get("RearSensor"),
+            "tele": sensors.get("TelephotoSensor") or sensors.get("TeleSensor"),
             "total": sensors.get("Total"),
         }
         info["camera_tag"] = _camera_tag_from_sensors(sensors)
@@ -374,7 +379,7 @@ def read_info(address: str) -> dict:
 
 
 def _camera_tag_from_sensors(sensors: dict) -> str:
-    """Build the CAMERA_TAG (e.g. 'F', 'F+R', 'F+R+I') from a 8260 reply."""
+    """Build the CAMERA_TAG (e.g. 'F', 'F+R', 'F+R+I', 'F+R+T') from an 8260 reply."""
     parts = []
     if (sensors.get("FrontSensor") or "0") != "0":
         parts.append("F")
@@ -382,6 +387,8 @@ def _camera_tag_from_sensors(sensors: dict) -> str:
         parts.append("R")
     if (sensors.get("InteriorSensor") or "0") != "0":
         parts.append("I")
+    if (sensors.get("TelephotoSensor") or sensors.get("TeleSensor") or "0") != "0":
+        parts.append("T")
     return "+".join(parts) or "F"
 
 

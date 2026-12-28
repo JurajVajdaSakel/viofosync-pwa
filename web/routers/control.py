@@ -21,54 +21,77 @@ router = APIRouter(prefix="/api/camera", tags=["camera"],
                    dependencies=[Depends(require_session)])
 
 
-def _address(request: Request) -> str:
-    """Resolve the configured camera address or 409 if unset."""
+def _candidate_addresses(request: Request) -> list[str]:
+    """Resolve ordered camera candidate addresses (active online address first,
+    then primary/alternative fallback), or 409 if none configured."""
     snap = request.app.state.settings_provider.get()
-    if not snap.address:
+    configured = [
+        a.strip()
+        for a in (getattr(snap, "address", None), getattr(snap, "address_fallback", None))
+        if a and a.strip()
+    ]
+    # Deduplicate preserving order.
+    deduped: list[str] = []
+    for a in configured:
+        if a not in deduped:
+            deduped.append(a)
+    if not deduped:
         raise HTTPException(
             status_code=409,
             detail="No camera ADDRESS configured (set it in Settings).")
-    return snap.address
+    hub = getattr(request.app.state, "hub", None)
+    last_state = getattr(hub, "last_state", {}) if hub is not None else {}
+    active = last_state.get("dashcam_address")
+    if last_state.get("dashcam_online") is True and active in deduped:
+        deduped.remove(active)
+        deduped.insert(0, active)
+    return deduped
 
 
-def _run(fn, *args):
-    """Invoke a blocking control call, mapping control errors to HTTP."""
-    try:
-        return fn(*args)
-    except control.GeofenceNoFix as e:
-        raise HTTPException(status_code=422, detail=str(e)) from e
-    except control.DestructiveCommandError as e:
-        raise HTTPException(status_code=403, detail=str(e)) from e
-    except control.ValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    except control.CameraUnreachable as e:
-        raise HTTPException(
-            status_code=502,
-            detail=f"Camera unreachable: {e}") from e
-    except control.ControlError as e:
-        raise HTTPException(status_code=500, detail=str(e)) from e
+def _run(fn, addrs, *args):
+    """Invoke a blocking control call, failing over across candidate addresses
+    only on CameraUnreachable, and mapping control errors to HTTP."""
+    candidates = [addrs] if isinstance(addrs, str) else list(addrs)
+    last_unreachable: control.CameraUnreachable | None = None
+    for addr in candidates:
+        try:
+            return fn(addr, *args)
+        except control.GeofenceNoFix as e:
+            raise HTTPException(status_code=422, detail=str(e)) from e
+        except control.DestructiveCommandError as e:
+            raise HTTPException(status_code=403, detail=str(e)) from e
+        except control.ValidationError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except control.CameraUnreachable as e:
+            last_unreachable = e
+            continue
+        except control.ControlError as e:
+            raise HTTPException(status_code=500, detail=str(e)) from e
+    raise HTTPException(
+        status_code=502,
+        detail=f"Camera unreachable: {last_unreachable}") from last_unreachable
 
 
 @router.get("/info")
 async def get_info(request: Request) -> dict:
     """Firmware, free space, card status and lens/sensor count."""
-    addr = _address(request)
-    return await run_in_threadpool(_run, control.read_info, addr)
+    addrs = _candidate_addresses(request)
+    return await run_in_threadpool(_run, control.read_info, addrs)
 
 
 @router.get("/settings")
 async def get_settings(request: Request) -> dict:
     """Live decoded settings (cmd=3014), labelled against the command map."""
-    addr = _address(request)
-    return await run_in_threadpool(_run, control.read_settings, addr)
+    addrs = _candidate_addresses(request)
+    return await run_in_threadpool(_run, control.read_settings, addrs)
 
 
 @router.get("/settings/catalog")
 async def get_catalog(request: Request) -> dict:
     """Safely-writable settings with their option lists and current values —
     the data the Camera UI renders its controls from."""
-    addr = _address(request)
-    return await run_in_threadpool(_run, control.writable_catalog, addr)
+    addrs = _candidate_addresses(request)
+    return await run_in_threadpool(_run, control.writable_catalog, addrs)
 
 
 class _SetRequest(BaseModel):
@@ -82,9 +105,9 @@ class _SetRequest(BaseModel):
 async def set_setting(key: str, body: _SetRequest, request: Request) -> dict:
     """Validate and apply one setting (``key`` = CMD_KEY or numeric cmd),
     then read back to verify. Destructive ids are refused with 403."""
-    addr = _address(request)
+    addrs = _candidate_addresses(request)
     return await run_in_threadpool(
-        _run, control.set_setting, addr, key, body.value)
+        _run, control.set_setting, addrs, key, body.value)
 
 
 # --------------------------------------------------------------------------- #
@@ -98,7 +121,7 @@ def _refs(request: Request) -> list[tuple[float, float]]:
     return [(p.lat, p.lon) for p in snap.locations]
 
 
-def _with_model(fn, addr, *args):
+def _with_model(addr, fn, *args):
     """Run a geofence call after detecting the model from the firmware."""
     model = control.detect_model(
         control._send(addr, control.CMD_SYSTEM_INFO).get("String"))
@@ -108,16 +131,16 @@ def _with_model(fn, addr, *args):
 @router.get("/gps")
 async def get_gps(request: Request) -> dict:
     """The camera's live GPS fix and satellite signal levels."""
-    addr = _address(request)
-    return await run_in_threadpool(_run, control.read_gps, addr, _refs(request))
+    addrs = _candidate_addresses(request)
+    return await run_in_threadpool(_run, control.read_gps, addrs, _refs(request))
 
 
 @router.get("/geofence")
 async def get_geofence(request: Request) -> dict:
     """The camera's geofence zones (enabled, centre, radius)."""
-    addr = _address(request)
+    addrs = _candidate_addresses(request)
     return await run_in_threadpool(
-        _run, _with_model, control.read_geofence, addr, _refs(request))
+        _run, _with_model, addrs, control.read_geofence, _refs(request))
 
 
 class _ZoneEnable(BaseModel):
@@ -133,9 +156,9 @@ class _ZoneCapture(BaseModel):
 async def set_geofence_zone(zone: int, body: _ZoneEnable,
                             request: Request) -> dict:
     """Enable or disable one zone (1-3). Returns every zone, read back."""
-    addr = _address(request)
+    addrs = _candidate_addresses(request)
     return await run_in_threadpool(
-        _run, _with_model, control.set_geofence_zone, addr, zone,
+        _run, _with_model, addrs, control.set_geofence_zone, zone,
         body.enabled, _refs(request))
 
 
@@ -144,7 +167,7 @@ async def capture_geofence_zone(zone: int, body: _ZoneCapture,
                                 request: Request) -> dict:
     """Centre a zone (1-3) on where the camera is now, with this radius.
     422 if the camera has no GPS fix."""
-    addr = _address(request)
+    addrs = _candidate_addresses(request)
     return await run_in_threadpool(
-        _run, _with_model, control.capture_geofence_zone, addr, zone,
+        _run, _with_model, addrs, control.capture_geofence_zone, zone,
         body.radius_m, _refs(request))

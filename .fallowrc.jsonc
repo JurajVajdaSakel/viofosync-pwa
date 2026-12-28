@@ -1,0 +1,26 @@
+{
+  "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
+  "entry": [
+    "web/static/app.js",
+    "web/static/timeline.js",
+    "web/static/setup.js",
+    "web/static/styles.css",
+    "web/static/light.css",
+    "web/static/setup.css",
+    "scripts/*.mjs",
+    ".agents/plugins/viofosync/hooks/*.mjs"
+  ],
+  "ignorePatterns": [
+    "web/static/vendor/**",
+    ".venv/**",
+    ".agents/skills/**"
+  ],
+  "ignoreUnresolvedImports": [
+    "/static/**"
+  ],
+  "ignoreExportsUsedInFile": true,
+  "rules": {
+    "unused-files": "error",
+    "unused-exports": "warn"
+  }
+}

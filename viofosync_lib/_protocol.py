@@ -20,6 +20,7 @@ import os
 import re
 import socket
 import tempfile
+import threading
 import time
 import urllib
 import urllib.error
@@ -68,6 +69,12 @@ socket_timeout = 10.0
 DEFAULT_DOWNLOAD_ATTEMPTS = 1
 max_download_attempts = DEFAULT_DOWNLOAD_ATTEMPTS
 RETRY_BACKOFF = 5  # seconds, multiplied by attempt number
+
+# Novatek's single-threaded HTTP daemon resets sockets above ~3 concurrent
+# connections. Share one bounded semaphore across RangeReader triage reads
+# and camera control calls (_control._http_get) so concurrent subsystems stay
+# within the device's ceiling.
+CAMERA_HTTP_SEM = threading.Semaphore(3)
 
 
 def parse_viofo_datetime(time_str):
@@ -272,7 +279,7 @@ def get_dashcam_filenames_html(
 def get_remote_size(url, timeout):
     """HEAD request to get Content-Length of a remote file."""
     req = urllib.request.Request(url, method="HEAD")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with CAMERA_HTTP_SEM, urllib.request.urlopen(req, timeout=timeout) as resp:
         cl = resp.getheader("Content-Length")
     return int(cl) if cl and cl.isdigit() else None
 
@@ -633,7 +640,7 @@ def open_remote_reader(base_url, recording, *, timeout=None, head_len=65536):
 
     def _read_range(a, b):
         req = urllib.request.Request(url, headers={"Range": f"bytes={a}-{b}"})
-        with urllib.request.urlopen(req, timeout=t) as resp:
+        with CAMERA_HTTP_SEM, urllib.request.urlopen(req, timeout=t) as resp:
             status = getattr(resp, "status", 206)
             body = resp.read()
         # A server that ignores Range answers 200 with the whole body; slice.

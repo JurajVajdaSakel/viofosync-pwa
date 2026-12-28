@@ -29,3 +29,48 @@ def test_auth_update_password_hash_swaps_in_place() -> None:
     auth.update_password_hash(digest2)
     assert auth.check_password("old-password-twelve") is False
     assert auth.check_password("new-password-twelve") is True
+
+
+def test_rotate_secret_endpoint_invalidates_all_sessions(
+    tmp_config_dir, tmp_recordings_dir, monkeypatch,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from web import settings as settings_mod
+    from web.app import create_app
+    from web.auth import SESSION_COOKIE
+    from web.services.sync_worker import SyncWorker
+
+    class _FakeMqtt:
+        def __init__(self, **kwargs): pass
+        def start(self): pass
+        async def stop(self): pass
+        async def on_settings_changed(self, keys, snap): pass
+
+    pw = "hunter2-twelve-chars"
+    settings_mod.reset_for_tests()
+    p = settings_mod.get_provider()
+    data = p._store.load()
+    data["WEB_PASSWORD_HASH"] = bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
+    p._store.write(data)
+    settings_mod.reset_for_tests()
+
+    monkeypatch.setattr(SyncWorker, "start", lambda self: None)
+    monkeypatch.setattr("web.app.MqttService", _FakeMqtt)
+
+    with TestClient(create_app()) as c:
+        r1 = c.post("/api/auth/login", json={"password": pw})
+        tok1, csrf1 = c.cookies[SESSION_COOKIE], r1.json()["csrf"]
+        r2 = c.post("/api/auth/login", json={"password": pw})
+        tok2 = c.cookies[SESSION_COOKIE]
+        assert r2.status_code == 200
+
+        c.cookies.set(SESSION_COOKIE, tok1)
+        rot = c.post("/api/settings/rotate-secret", headers={"x-csrf-token": csrf1})
+        assert rot.status_code == 200
+
+        for tok in (tok1, tok2):
+            c.cookies.set(SESSION_COOKIE, tok)
+            assert c.get("/api/auth/me").status_code == 401
+            assert c.get("/api/auth/check").status_code == 401
+    settings_mod.reset_for_tests()

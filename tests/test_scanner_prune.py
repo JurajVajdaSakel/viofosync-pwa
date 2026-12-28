@@ -80,3 +80,37 @@ def test_scan_still_prunes_genuinely_vanished_file(tmp_path: Path) -> None:
                  c.execute("SELECT path FROM clip_index ORDER BY path")]
     assert str(present) in paths           # the real file kept
     assert "/recordings/2026-06-03/2026_0603_090000_0002F.MP4" not in paths
+
+
+def test_scan_prunes_over_sqlite_variable_limit(tmp_path: Path, monkeypatch) -> None:
+    """Archives exceeding SQLite's 32,766 bind-variable limit must scan and prune
+    cleanly using the temp-table join instead of an unbounded NOT IN clause."""
+    db = Database(str(tmp_path / "big.db"))
+    n_clips = 35_000
+    clips = [
+        scanner.ClipMeta(
+            path=f"/rec/2026-06-03/clip_{i:06d}F.MP4",
+            basename=f"clip_{i:06d}F.MP4",
+            group_name="2026-06-03",
+            timestamp=scanner._dt.datetime(2026, 6, 3, 8, 0, 0),
+            camera="F",
+            sequence=i,
+            event_type="normal",
+            size_bytes=1024,
+            has_gpx=False,
+        )
+        for i in range(n_clips)
+    ]
+    _insert(db, "/rec/2026-06-03/vanished_F.MP4")
+
+    monkeypatch.setattr(scanner, "_iter_clips", lambda *a, **kw: iter(clips))
+    indexed = scanner.scan(db, str(tmp_path), "daily")
+    assert indexed == n_clips
+
+    with db.conn() as c:
+        total = c.execute("SELECT COUNT(*) FROM clip_index").fetchone()[0]
+        gone = c.execute(
+            "SELECT COUNT(*) FROM clip_index WHERE basename='vanished_F.MP4'"
+        ).fetchone()[0]
+    assert total == n_clips
+    assert gone == 0

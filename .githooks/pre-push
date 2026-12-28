@@ -25,4 +25,14 @@ echo "pre-push: ruff ($PY)"
 echo "pre-push: pytest ($PY)"
 "$PY" -m pytest -q
 
+if command -v node >/dev/null 2>&1 && [[ -f "scripts/verify-agentic-invariants.mjs" ]]; then
+    echo "pre-push: agentic invariants"
+    node scripts/verify-agentic-invariants.mjs
+fi
+
+if command -v fallow >/dev/null 2>&1 && [[ -f ".fallowrc.jsonc" ]]; then
+    echo "pre-push: fallow dead-code"
+    fallow dead-code --quiet
+fi
+
 echo "pre-push: all checks passed."

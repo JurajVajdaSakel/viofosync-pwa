@@ -103,3 +103,24 @@ def test_geofence_capture_radius_out_of_range(client, camera):
     r = client.post("/api/camera/geofence/1/capture", json={"radius_m": 5})
     assert r.status_code == 422
     assert not any("cmd=9350" in u for u in calls)
+
+
+def test_camera_control_fails_over_to_address_fallback(client, monkeypatch):
+    r_set = client.put(
+        "/api/settings",
+        json={"ADDRESS": "primary-down", "ADDRESS_FALLBACK": "alt-up"},
+    )
+    assert r_set.status_code == 200
+    tried: list[str] = []
+
+    def fake_read_info(addr: str) -> dict:
+        tried.append(addr)
+        if addr == "primary-down":
+            raise control.CameraUnreachable("timeout")
+        return {"firmware": "VIOFO_A329_V1.0_260101", "camera_tag": "F+R+T"}
+
+    monkeypatch.setattr(control, "read_info", fake_read_info)
+    r = client.get("/api/camera/info")
+    assert r.status_code == 200
+    assert r.json()["camera_tag"] == "F+R+T"
+    assert tried == ["primary-down", "alt-up"]

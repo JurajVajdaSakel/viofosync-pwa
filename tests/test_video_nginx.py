@@ -170,6 +170,26 @@ def test_clip_video_still_needs_login(make_client, tmp_recordings_dir):
     assert "location" not in r.headers
 
 
+def test_clip_video_inline_omits_attachment_and_nginx_name(
+    make_client, tmp_recordings_dir
+):
+    c = make_client()
+    clip_id, data = _add_clip(c, tmp_recordings_dir)
+    _login(c)
+
+    # Behind nginx: no ?name= query arg -> inline playback.
+    r = c.get(f"/api/archive/clip/{clip_id}/video?inline=1", headers=NGINX,
+              follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == "/media/2026-11-15/2026_1115_080000_0001F.MP4"
+
+    # Direct app streaming: no Content-Disposition attachment header.
+    r = c.get(f"/api/archive/clip/{clip_id}/video?inline=1", follow_redirects=False)
+    assert r.status_code == 200
+    assert r.content == data
+    assert "attachment" not in r.headers.get("content-disposition", "").lower()
+
+
 def test_export_video_plays_inline_and_download_keeps_its_name(
     make_client, tmp_recordings_dir
 ):

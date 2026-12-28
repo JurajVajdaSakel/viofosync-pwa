@@ -33,7 +33,13 @@ config.json
 # Editor
 .venv/
 docs/*
+!docs/SYNOLOGY_UPGRADE.md
+!docs/ARCHITECTURE_V3.md
 CLAUDE.md
+
+# Fallow / Node
+.fallow/
+node_modules/
 
 # Superpowers brainstorming companion (local mockups)
 .superpowers/

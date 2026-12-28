@@ -122,3 +122,15 @@ def test_record_gated_retry_cycles_recording(monkeypatch):
     assert r["record_cycled"] is True and r["verified"] is True
     # Recording was stopped (par=0) and restarted (par=1).
     assert (control.RECORD_CMD, 0) in calls and (control.RECORD_CMD, 1) in calls
+
+
+def test_camera_tag_includes_telephoto_sensor():
+    assert control._camera_tag_from_sensors(
+        {"FrontSensor": "1", "RearSensor": "1", "TelephotoSensor": "1", "InteriorSensor": "0"}
+    ) == "F+R+T"
+    assert control._camera_tag_from_sensors(
+        {"FrontSensor": "1", "TeleSensor": "1"}
+    ) == "F+T"
+    assert control._camera_tag_from_sensors(
+        {"FrontSensor": "1", "RearSensor": "1", "InteriorSensor": "1", "TelephotoSensor": "1"}
+    ) == "F+R+I+T"

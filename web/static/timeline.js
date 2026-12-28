@@ -463,7 +463,7 @@
     host.innerHTML = "";
     const video = document.createElement("video");
     video.dataset.clipId = hit.clip.id;
-    video.src = `/api/archive/clip/${hit.clip.id}/video`;
+    video.src = `/api/archive/clip/${hit.clip.id}/video?inline=1`;
     video.controls = false;
     video.playsInline = true;
     // A fresh <video> emits a timeupdate at currentTime≈0 *before* its
@@ -545,10 +545,11 @@
 
   function togglePlay() {
     const v = state.videoEl;
-    // Pausing.
     if (v && !v.paused) {
       v.pause();
       state.playing = false;
+      const pv = state.pipVideoEl;
+      if (pv) { try { pv.pause(); } catch { /* ignore */ } }
       updateTransport();
       return;
     }
@@ -610,13 +611,20 @@
     renderPipOverlay();
   }
 
-  // Draw the green PiP placeholder over the *contained* video rect. The
-  // <video> is object-fit:contain, so it is letterboxed/pillarboxed inside
-  // .tl-preview; we derive the displayed video box from the intrinsic size and
-  // anchor the inset to it (¼ frame, in the corner from the global
-  // PIP_POSITION setting, margin scaled to match the export's 20px-from-edge
-  // overlay). The element is (re)created lazily because loadPreviewAt wipes
-  // .tl-preview's innerHTML on every clip load.
+  function destroyPipVideo() {
+    const pv = state.pipVideoEl;
+    if (pv) {
+      try { pv.pause(); } catch { /* ignore */ }
+      pv.removeAttribute("src");
+      try { pv.load(); } catch { /* ignore */ }
+      pv.remove();
+      state.pipVideoEl = null;
+      state.pipClipId = null;
+    }
+  }
+
+  // Render a live synchronized muted PiP <video> over the *contained* video rect
+  // (falling back to a labelled box when no partner footage covers the playhead).
   function renderPipOverlay() {
     const host = el("tl-preview");
     if (!host) return;
@@ -627,6 +635,7 @@
       ? seg.pip : null;
     const v = state.videoEl;
     if (!pip || !v || !v.videoWidth || !v.videoHeight) {
+      destroyPipVideo();
       if (ov) ov.style.display = "none";
       return;
     }
@@ -652,8 +661,54 @@
     ov.style.top = `${isBottom ? top + dh - ih - margin : top + margin}px`;
     ov.style.width = `${iw}px`;
     ov.style.height = `${ih}px`;
-    ov.textContent =
-      (state.channels.find((c) => c.key === pip) || {}).label || pip;
+
+    const label = (state.channels.find((c) => c.key === pip) || {}).label || pip;
+    const pipHit = clipAt(pip, state.playheadTs);
+    if (!pipHit) {
+      destroyPipVideo();
+      ov.classList.remove("has-video");
+      ov.textContent = label;
+      return;
+    }
+
+    ov.classList.add("has-video");
+    let badge = ov.querySelector(".tl-pip-label");
+    if (!badge) {
+      ov.textContent = "";
+      badge = document.createElement("span");
+      badge.className = "tl-pip-label";
+      ov.appendChild(badge);
+    }
+    badge.textContent = label;
+
+    let pv = state.pipVideoEl;
+    if (!pv || !ov.contains(pv) || state.pipClipId !== pipHit.clip.id) {
+      destroyPipVideo();
+      pv = document.createElement("video");
+      pv.className = "tl-pip-video";
+      pv.muted = true;
+      pv.playsInline = true;
+      pv.preload = "auto";
+      pv.src = `/api/archive/clip/${pipHit.clip.id}/video?inline=1`;
+      const targetOffset = pipHit.offset;
+      pv.addEventListener("loadedmetadata", () => {
+        try { pv.currentTime = targetOffset; } catch { /* ignore */ }
+        if (state.playing) pv.play().catch(() => {});
+      }, { once: true });
+      ov.insertBefore(pv, badge);
+      state.pipVideoEl = pv;
+      state.pipClipId = pipHit.clip.id;
+    } else if (pv.readyState >= 1) {
+      // Snap on seek or drift > 250ms; mirror main play/pause state.
+      if (Math.abs(pv.currentTime - pipHit.offset) > 0.25) {
+        try { pv.currentTime = pipHit.offset; } catch { /* ignore */ }
+      }
+      if (state.playing && pv.paused) {
+        pv.play().catch(() => {});
+      } else if (!state.playing && !pv.paused) {
+        try { pv.pause(); } catch { /* ignore */ }
+      }
+    }
   }
 
   let pipObserver = null;
@@ -695,7 +750,7 @@
     state._mapMove = null;
     if (state._map) { state._map.remove(); state._map = null; }
     const j = journeyForMap();
-    if (!j) { stage.classList.add("no-map"); host.innerHTML = ""; return; }
+    if (!j || typeof L === "undefined") { stage.classList.add("no-map"); host.innerHTML = ""; return; }
     stage.classList.remove("no-map");
     host.innerHTML = "";
     const map = L.map(host, { attributionControl: false });
@@ -1201,6 +1256,7 @@
     // navigating away isn't lost.
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     persistEdit();
+    destroyPipVideo();
     const v = state.videoEl;
     if (v) {
       try { v.pause(); } catch { /* ignore */ }

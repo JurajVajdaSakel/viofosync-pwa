@@ -1163,16 +1163,21 @@ async def clip_filmstrip_jpg(request: Request, clip_id: int):
 
 
 @router.get("/clip/{clip_id}/video")
-def clip_video(request: Request, clip_id: int):
+def clip_video(
+    request: Request,
+    clip_id: int,
+    inline: bool = Query(False),
+):
     """Stream the MP4 with Range support, or redirect to nginx (see
-    ``video_response``). Also the archive's download link, named after
-    the dashcam file."""
+    ``video_response``). Pass ``?inline=1`` for ``<video>`` playback
+    (omits ``Content-Disposition: attachment``); omit it for downloads
+    named after the dashcam file."""
     clip = _fetch_clip(request, clip_id)
     return video_response(
         request,
         clip["path"],
         _settings(request).recordings,
-        filename=clip["basename"],
+        filename=None if inline else clip["basename"],
     )
 
 

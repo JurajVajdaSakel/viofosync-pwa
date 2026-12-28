@@ -969,12 +969,10 @@ class SyncWorker:
 
         # Initial listing — failure here aborts the cycle so
         # back-off can kick in. Mid-cycle re-listings (below)
-        # are best-effort instead.
+        # are best-effort instead. Do NOT emit a kind-less sync_error
+        # here: Hub treats kind=None as a clear signal, which would
+        # wipe out a sticky auth_failure emitted by _refresh_listing_and_reconcile.
         if not await self._refresh_listing_and_reconcile():
-            await self.hub.broadcast({
-                "type": "sync_error",
-                "error": "listing failed",
-            })
             return False
 
         # Release the newest capture for triage + the drain once the camera
@@ -1079,6 +1077,7 @@ class SyncWorker:
                 )
                 t1 = time.monotonic()
                 sink = WebSink(self.hub, asyncio.get_running_loop())
+                from .exporter import export_protect_ids
                 await asyncio.to_thread(
                     _retention.sweep,
                     self.db, snap.recordings,
@@ -1090,6 +1089,7 @@ class SyncWorker:
                     exclude=_retention.import_exclude_set(
                         snap.recordings, snap.import_path
                     ),
+                    protect_ids=export_protect_ids(self.db),
                 )
                 log.info(
                     "post-drain: archive scan=%.1fs, retention "

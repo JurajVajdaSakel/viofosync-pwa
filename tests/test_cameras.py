@@ -86,7 +86,8 @@ def test_js_mirror_matches_registry():
 def test_export_job_types():
     assert set(naming.EXPORT_JOB_TYPES) == {
         "join_front", "join_rear", "join_tele", "join_interior",
-        "pip", "pip_rear", "pip_tele", "pip_interior",
+        "pip", "pip_rear", "pip_front_tele", "pip_front_interior",
+        "pip_tele", "pip_interior",
     }
 
 
@@ -103,12 +104,16 @@ def test_pip_partner_and_main_for_type():
     assert naming.PIP_PARTNER_FOR_TYPE == {
         "pip": "rear",
         "pip_rear": "rear",
+        "pip_front_tele": "tele",
+        "pip_front_interior": "interior",
         "pip_tele": "tele",
         "pip_interior": "interior",
     }
     assert naming.PIP_MAIN_FOR_TYPE == {
         "pip": "front",
         "pip_rear": "rear",
+        "pip_front_tele": "front",
+        "pip_front_interior": "front",
         "pip_tele": "tele",
         "pip_interior": "interior",
     }
@@ -122,6 +127,8 @@ def test_label_for_type():
         "join_interior": "interior",
         "pip": "pip-front",
         "pip_rear": "pip-rear",
+        "pip_front_tele": "pip-front-tele",
+        "pip_front_interior": "pip-front-interior",
         "pip_tele": "pip-tele",
         "pip_interior": "pip-interior",
     }

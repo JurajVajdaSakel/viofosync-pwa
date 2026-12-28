@@ -150,6 +150,12 @@ def test_video_codec_args_vaapi_unchanged():
     ]
 
 
+def test_video_codec_args_videotoolbox_uses_quality_mode():
+    assert exporter.video_codec_args("videotoolbox") == [
+        "-c:v", "h264_videotoolbox", "-q:v", "65",
+    ]
+
+
 def test_scale_filter_dialects():
     # software/vaapi keep the exact legacy string (regression guard)
     assert exporter._scale_filter(1920, 1080, "software") == "scale=1920:1080,setsar=1"

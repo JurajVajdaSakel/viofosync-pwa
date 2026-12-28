@@ -141,6 +141,55 @@ async def test_run_timeline_video_only_with_continuous_front_audio(
     assert "-shortest" in mux
 
 
+async def test_run_timeline_uses_max_resolution_and_pcm_audio(
+    db, tmp_path, monkeypatch,
+):
+    """Starting on a 1080p rear clip followed by a 4K front clip must export at
+    3840x2160 (not downgrade to 1080p), and intermediate audio uses lossless PCM
+    WAV so AAC is encoded only once at final mux."""
+    monkeypatch.setattr("web.services.exporter.ffmpeg_available", lambda: True)
+    _insert_clip(db, 1, 1000, "R", 60.0, "/rec/r0.mp4")
+    _insert_clip(db, 2, 1000, "F", 60.0, "/rec/f0.mp4")
+    snap = MagicMock()
+    snap.recordings = str(tmp_path)
+    provider = MagicMock()
+    provider.get.return_value = snap
+    worker = ExportWorker(db=db, provider=provider, broadcast=_noop)
+
+    calls = []
+
+    async def fake_run_ffmpeg(job_id, args, total, **kw):
+        calls.append(list(args))
+        Path(args[-1]).write_bytes(b"\0")
+        return 0, ""
+
+    async def fake_probe_res(path):
+        return (3840, 2160) if path.endswith("f0.mp4") else (1920, 1080)
+
+    monkeypatch.setattr(worker, "_run_ffmpeg", fake_run_ffmpeg)
+    monkeypatch.setattr(worker, "_probe_resolution", fake_probe_res)
+    finishes = []
+    monkeypatch.setattr(worker, "_finish",
+                        lambda jid, ok, err, out: finishes.append((ok, err, out)))
+
+    segs = [
+        {"channel": "rear", "start_ts": 1000, "end_ts": 1020},
+        {"channel": "front", "start_ts": 1020, "end_ts": 1050},
+    ]
+    import json as _json
+    job = {"id": 12, "type": "timeline",
+           "clip_ids": _json.dumps({"segments": segs, "encoder": "software"})}
+    await worker._run_job(job)
+
+    assert finishes and finishes[-1][0] is True, finishes
+    video = [a for a in calls if "-an" in a]
+    assert all("scale=3840:2160,setsar=1" in a[a.index("-vf") + 1] for a in video)
+    audio = [a for a in calls if "-vn" in a]
+    assert len(audio) == 1
+    assert "pcm_s16le" in audio[0]
+    assert audio[0][-1].endswith(".wav")
+
+
 async def test_run_timeline_no_front_footage_yields_silent_video(
     db, tmp_path, monkeypatch,
 ):

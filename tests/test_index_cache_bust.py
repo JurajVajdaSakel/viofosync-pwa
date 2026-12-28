@@ -37,8 +37,15 @@ def test_index_rewrites_static_urls_with_mtime(
             r'/static/app\.js\?v=\d+', html
         ), "app.js URL is missing the cache-bust stamp"
         assert re.search(
+            r'/static/timeline\.js\?v=\d+', html
+        ), "timeline.js URL is missing the cache-bust stamp"
+        assert re.search(
             r'/static/styles\.css\?v=\d+', html
         ), "styles.css URL is missing the cache-bust stamp"
+        assert re.search(
+            r'/static/vendor/leaflet/leaflet\.js\?v=\d+', html
+        ), "vendored leaflet.js URL is missing the cache-bust stamp"
+        assert "unpkg.com" not in html, "index.html must not load assets from unpkg.com"
 
         # And the HTML itself should be served no-cache so the
         # rewritten URLs always reach the browser.
@@ -46,6 +53,14 @@ def test_index_rewrites_static_urls_with_mtime(
         assert "no-cache" in cc.lower(), (
             f"Expected no-cache header on /, got {cc!r}"
         )
+
+
+def test_setup_html_has_no_external_cdn() -> None:
+    from web import app as app_mod
+
+    setup_html = (Path(app_mod.STATIC_DIR) / "setup.html").read_text(encoding="utf-8")
+    assert "unpkg.com" not in setup_html
+    assert "/static/vendor/leaflet/leaflet.js" in setup_html
 
 
 def test_index_stamps_track_file_mtime(

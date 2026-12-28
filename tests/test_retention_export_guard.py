@@ -171,3 +171,76 @@ def test_make_room_for_skips_protected_clips(env, monkeypatch):
                      c.execute("SELECT basename FROM clip_index")}
     assert "A.MP4" in remaining
     assert "B.MP4" not in remaining
+
+
+async def test_cycle_post_drain_sweep_passes_protect_ids(env, monkeypatch):
+    """SyncWorker._cycle's post-drain retention sweep must protect export inputs."""
+    import types
+
+    from web.services.sync_worker import SyncWorker
+
+    rec, db = env
+    protected = _make_clip(rec, db, basename="PROTECT.MP4", ts=100)
+    _add_job(db, state="queued", payload={"clip_ids": [protected], "encoder": "software"})
+
+    class _Hub:
+        async def broadcast(self, event):
+            pass
+
+    snap = types.SimpleNamespace(
+        recordings=str(rec),
+        grouping="daily",
+        address="192.0.2.1",
+        address_fallback=None,
+        primary_scope="everything",
+        primary_gps_triage=False,
+        alternative_scope="everything",
+        alternative_gps_triage=False,
+        gps_triage=False,
+        locations=(),
+        retention_max_days=30,
+        retention_disk_pct=0,
+        retention_protect_ro=True,
+        recordings_quota_gb=0,
+        import_path="",
+        disk_critical_pct=95,
+    )
+    provider = types.SimpleNamespace(get=lambda: snap)
+    sw = SyncWorker(db=db, provider=provider, hub=_Hub())
+
+    async def _sel():
+        return ("192.0.2.1", "primary")
+
+    async def _ok():
+        return True
+
+    async def _noop(*a, **kw):
+        return 0
+
+    async def _dl(item):
+        return True
+
+    monkeypatch.setattr(sw, "_select_active_address", _sel)
+    monkeypatch.setattr(sw, "_refresh_listing_and_reconcile", _ok)
+    monkeypatch.setattr(sw, "_run_recording_status_pass", _noop)
+    monkeypatch.setattr(sw, "_run_triage_pass", _noop)
+    monkeypatch.setattr(sw, "_run_geofence_pass", _noop)
+    monkeypatch.setattr(sw, "_download_one", _dl)
+    monkeypatch.setattr(sw, "_emit_disk_pct", _noop)
+    monkeypatch.setattr(sw, "_relist_due", lambda: False)
+    monkeypatch.setattr("web.services.scanner.scan", lambda *a, **kw: 0)
+
+    items = iter([types.SimpleNamespace(filename="NEW.MP4")])
+    monkeypatch.setattr("web.services.queue.next_pending", lambda *a, **kw: next(items, None))
+
+    captured = []
+
+    def _fake_sweep(*a, **kw):
+        captured.append(kw.get("protect_ids"))
+        return {"deleted_time": 0, "deleted_disk": 0, "protected": 0, "bytes_freed": 0}
+
+    monkeypatch.setattr("web.services.retention.sweep", _fake_sweep)
+
+    did_any = await sw._cycle()
+    assert did_any is True
+    assert captured == [frozenset({protected})]

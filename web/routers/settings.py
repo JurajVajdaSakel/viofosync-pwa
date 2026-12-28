@@ -174,6 +174,21 @@ async def change_password(
 
 
 @router.post(
+    "/rotate-secret",
+    dependencies=[Depends(require_session), Depends(require_csrf)],
+)
+async def rotate_secret(request: Request):
+    """Rotate SESSION_SECRET so every existing session cookie becomes invalid."""
+    from fastapi.responses import JSONResponse
+
+    provider = request.app.state.settings_provider
+    provider.rotate_session_secret(actor="admin")
+    resp = JSONResponse({"ok": True})
+    request.app.state.auth.clear_session(resp)
+    return resp
+
+
+@router.post(
     "/restart",
     dependencies=[Depends(require_session), Depends(require_csrf)],
     status_code=202,

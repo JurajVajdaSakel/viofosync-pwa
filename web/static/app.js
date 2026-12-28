@@ -1015,8 +1015,11 @@ async function resolveGeocode(lat, lon) {
       const r = await api(
         `/api/archive/geocode?lat=${lat}&lon=${lon}`,
       );
-      _geocodeCache.set(k, r.label || null);
-      return r.label || null;
+      const val = r.label
+        ? { label: r.label, home: !!r.home, named: !!r.named }
+        : null;
+      _geocodeCache.set(k, val);
+      return val;
     } catch {
       return null;
     } finally {
@@ -1025,6 +1028,11 @@ async function resolveGeocode(lat, lon) {
   })();
   _geocodePromises.set(k, p);
   return p;
+}
+
+function applyPlaceLabel(targetEl, res) {
+  if (!targetEl || !res || !res.label) return;
+  targetEl.innerHTML = `${placeGlyph(res.home, res.named)}${escHtml(res.label)}`;
 }
 
 function fmtDuration(seconds) {
@@ -1074,8 +1082,8 @@ function renderStopCard(stop, clips, idx, date) {
       <span class="stop-when">${startT} – ${endT}</span>
     `;
     if (!stop.label) {
-      resolveGeocode(stop.lat, stop.lon).then((label) => {
-        if (label) el.querySelector(".stop-label").textContent = label;
+      resolveGeocode(stop.lat, stop.lon).then((res) => {
+        applyPlaceLabel(el.querySelector(".stop-label"), res);
       });
     }
     return el;
@@ -1106,8 +1114,8 @@ function renderStopCard(stop, clips, idx, date) {
     </div>
   `;
   if (!stop.label) {
-    resolveGeocode(stop.lat, stop.lon).then((label) => {
-      if (label) el.querySelector(".stop-label").textContent = label;
+    resolveGeocode(stop.lat, stop.lon).then((res) => {
+      applyPlaceLabel(el.querySelector(".stop-label"), res);
     });
   }
   const grid = el.querySelector(".clip-grid");
@@ -1120,7 +1128,7 @@ function renderStopCard(stop, clips, idx, date) {
     if (mapInited) return;
     mapInited = true;
     const mapDiv = el.querySelector(".journey-map");
-    if (!mapDiv) return;
+    if (!mapDiv || typeof L === "undefined") return;
     const map = L.map(mapDiv);
     L.tileLayer(
       "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
@@ -1229,17 +1237,13 @@ function renderJourneyCard(j, clips, idx, date, extraTracks) {
   // have a cached label for. Runs even when collapsed because the
   // header itself shows the resolved labels.
   if (!j.start_label) {
-    resolveGeocode(j.start_lat, j.start_lon).then((label) => {
-      if (label) {
-        el.querySelector(".start-label").textContent = label;
-      }
+    resolveGeocode(j.start_lat, j.start_lon).then((res) => {
+      applyPlaceLabel(el.querySelector(".start-label"), res);
     });
   }
   if (!j.end_label) {
-    resolveGeocode(j.end_lat, j.end_lon).then((label) => {
-      if (label) {
-        el.querySelector(".end-label").textContent = label;
-      }
+    resolveGeocode(j.end_lat, j.end_lon).then((res) => {
+      applyPlaceLabel(el.querySelector(".end-label"), res);
     });
   }
   const grid = el.querySelector(".clip-grid");
@@ -1261,7 +1265,7 @@ function renderJourneyCard(j, clips, idx, date, extraTracks) {
     if (mapInited) return;
     mapInited = true;
     const mapDiv = el.querySelector(".journey-map");
-    if (!mapDiv) return;
+    if (!mapDiv || typeof L === "undefined") return;
     const map = L.map(mapDiv);
     L.tileLayer(
       "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
@@ -1525,18 +1529,24 @@ function renderClipPair(pair) {
         <div class="label" title="${escHtml(c.basename)}">${escHtml(c.basename)}</div>
       </div>` : `<div class="thumb empty"><div class="label">—</div></div>`;
   };
-  // Kind badge: shown for parking / read-only pairs only. Driving
-  // pairs are the common case so we leave them un-badged to keep
-  // the grid quiet — absence of a chip reads as "driving".
+  // Kind badge: shown for parking / event / read-only pairs. Driving
+  // pairs stay un-badged to keep the grid quiet.
   const kindBadge = (() => {
+    const badges = [];
+    const hasImpact = CAMERAS.some((c) => {
+      const slot = pair[c.channel];
+      return slot && (slot.camera || "").toUpperCase().startsWith("E");
+    });
     if (pair.event_type === "parking") {
-      return `<span class="kind-badge kind-parking">Parking</span>`;
+      badges.push(`<span class="kind-badge kind-parking">Parking</span>`);
+    } else if (hasImpact) {
+      badges.push(`<span class="kind-badge kind-event">Event</span>`);
     }
     if (pair.event_type === "ro" || pair.locked) {
       // Dashcam-locked (ro) OR user-pinned (locked) both read as "retained".
-      return `<span class="kind-badge kind-ro">Read-only</span>`;
+      badges.push(`<span class="kind-badge kind-ro">Read-only</span>`);
     }
-    return "";
+    return badges.join(" ");
   })();
   el.innerHTML = `
     <div class="time">
@@ -1785,24 +1795,33 @@ function downloadOriginals(slot) {
   });
 }
 
+function pipPartnerForType(type) {
+  if (type === "pip") return "rear";
+  if (type.startsWith("pip_front_")) return type.slice(10);
+  if (type.startsWith("pip_")) return type.slice(4);
+  return null;
+}
+
 async function submitExport(type) {
   // join_<channel> takes that channel's clips; the pip family takes
-  // front + the partner channel ("pip" is the legacy front-main +
-  // rear name, "pip_<channel>" makes the partner fullscreen).
+  // front + the partner channel ("pip" is front-main + rear,
+  // "pip_front_<channel>" is front-main + partner, "pip_<channel>"
+  // makes the partner fullscreen with front inset).
   const joinCh = type.startsWith("join_") ? type.slice(5) : null;
-  const pipCh =
-    type === "pip" ? "rear"
-    : type.startsWith("pip_") ? type.slice(4)
-    : null;
+  const pipCh = pipPartnerForType(type);
   const ids = [];
   for (const v of state.archiveSelected.values()) {
     if (joinCh && v[joinCh]) ids.push(v[joinCh]);
-    else if (pipCh) {
-      if (v.front) ids.push(v.front);
-      if (v[pipCh]) ids.push(v[pipCh]);
+    else if (pipCh && v.front && v[pipCh]) {
+      ids.push(v.front, v[pipCh]);
     }
   }
-  if (!ids.length) return;
+  if (!ids.length) {
+    if (pipCh) {
+      toast(`No Front + ${CAMERA_LABEL_BY_CHANNEL[pipCh] || pipCh} pairs selected.`, { type: "error" });
+    }
+    return;
+  }
   try {
     // Encoder is no longer chosen per-export — the backend uses
     // EXPORT_ENCODER from settings (defaults to "auto" which
@@ -1877,13 +1896,22 @@ function rebuildClipActionMenu() {
   for (const v of state.archiveSelected.values()) {
     for (const c of EXTRA_CAMERAS) if (v[c.channel]) present.add(c.channel);
   }
-  const cams = [
-    ...EXPORT_CAMERAS_ALWAYS,
-    ...EXTRA_CAMERAS.filter((c) => present.has(c.channel)).map((c) => c.channel),
+  const extras = EXTRA_CAMERAS.filter((c) => present.has(c.channel)).map((c) => c.channel);
+  const cams = [...EXPORT_CAMERAS_ALWAYS, ...extras];
+  const pipOptions = [
+    ["pip", "PiP · Front + Rear"],
+    ["pip_rear", "PiP · Rear + Front"],
+    ...extras.flatMap((cam) => [
+      [`pip_front_${cam}`, `PiP · Front + ${CAMERA_LABEL_BY_CHANNEL[cam]}`],
+      [`pip_${cam}`, `PiP · ${CAMERA_LABEL_BY_CHANNEL[cam]} + Front`],
+    ]),
   ];
   // Only rewrite the optgroup when the camera set actually changed — avoids
   // churning the DOM (and closing an open dropdown) on every checkbox tick.
-  const newValues = cams.flatMap((cam) => [`originals-${cam}`, `join-${cam}`]);
+  const newValues = [
+    ...cams.flatMap((cam) => [`originals-${cam}`, `join-${cam}`]),
+    ...pipOptions.map(([val]) => val),
+  ];
   // grp is an <optgroup> (no .options — that's a <select>-only property); its
   // <option>s are its direct children.
   const oldValues = [...grp.children].map((o) => o.value);
@@ -1893,7 +1921,9 @@ function rebuildClipActionMenu() {
     cams.map((cam) =>
       `<option value="originals-${cam}">Originals · ${CAMERA_LABEL_BY_CHANNEL[cam]}</option>`).join("") +
     cams.map((cam) =>
-      `<option value="join-${cam}">Joined · ${CAMERA_LABEL_BY_CHANNEL[cam]}</option>`).join("");
+      `<option value="join-${cam}">Joined · ${CAMERA_LABEL_BY_CHANNEL[cam]}</option>`).join("") +
+    pipOptions.map(([val, label]) =>
+      `<option value="${val}">${label}</option>`).join("");
   // If the previously-selected option vanished (a tele/interior option that's no
   // longer offered), fall back to the first Queue action.
   if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
@@ -1995,6 +2025,16 @@ async function applyClipAction() {
     }
     if (action.startsWith("originals-")) downloadOriginals(cam);
     else submitExport(`join_${cam}`);
+    return;
+  }
+  if (action === "pip" || action.startsWith("pip_")) {
+    const pipCh = pipPartnerForType(action);
+    const hasPair = [...state.archiveSelected.values()].some((v) => v.front && v[pipCh]);
+    if (!hasPair) {
+      toast(`No Front + ${CAMERA_LABEL_BY_CHANNEL[pipCh] || pipCh} pairs selected.`, { type: "error" });
+      return;
+    }
+    submitExport(action);
     return;
   }
 
@@ -2131,6 +2171,8 @@ const EXPORT_TYPE_LABELS = {
   join_interior: "Join Interior",
   pip: "PiP Fr",
   pip_rear: "PiP Rf",
+  pip_front_tele: "PiP Ft",
+  pip_front_interior: "PiP Fi",
   pip_tele: "PiP Tf",
   pip_interior: "PiP If",
   timeline: "Timeline",
@@ -2254,6 +2296,29 @@ function wireLazyFilmstripScrub(el, hoverEl, load) {
 // Export sprites are a fixed-length strip (mirrors export_preview.N_FRAMES).
 const EXPORT_FILMSTRIP_FRAMES = 10;
 
+let _exportProgressRefreshTimer = null;
+function updateExportJobProgressInPlace(jobId, progress, stage) {
+  const tr = document.querySelector(`#exports-list tr[data-job-id="${CSS.escape(String(jobId))}"]`);
+  const bar = tr && tr.querySelector(".export-progress");
+  if (!bar) {
+    // Row not rendered yet (or transitioned from queued -> running):
+    // coalesce a throttled full refresh instead of hammering GET /api/exports at 4Hz.
+    if (!_exportProgressRefreshTimer) {
+      _exportProgressRefreshTimer = setTimeout(() => {
+        _exportProgressRefreshTimer = null;
+        if (!document.getElementById("view-archive").hidden) refreshExportJobs();
+      }, 1500);
+    }
+    return;
+  }
+  const pct = progress != null ? Math.round(progress * 100) : 0;
+  bar.setAttribute("aria-valuenow", String(pct));
+  const fill = bar.querySelector(".export-progress-fill");
+  if (fill) fill.style.width = `${pct}%`;
+  const stageEl = tr.querySelector(".export-stage");
+  if (stageEl) stageEl.textContent = `${pct}%${stage ? ` · ${stage}` : ""}`;
+}
+
 function renderExportJobs(jobs) {
   updateExportsSummary(jobs);
   const el = document.getElementById("exports-list");
@@ -2278,6 +2343,7 @@ function renderExportJobs(jobs) {
   const live = state.exportProgress || {};
   for (const j of jobs) {
     const tr = document.createElement("tr");
+    tr.dataset.jobId = String(j.id);
     // Running jobs: prefer the live progress stream if we have
     // one; the DB row is only updated at finish.
     const liveHit = live[j.id];
@@ -2454,7 +2520,7 @@ function openVideo(clipId, camera, sourceEl, opts = {}) {
   state.modalClip = { id: clipId, camera, dayEl, timelines };
 
   const body = document.getElementById("modal-body");
-  body.innerHTML = `<video src="/api/archive/clip/${clipId}/video"
+  body.innerHTML = `<video src="/api/archive/clip/${clipId}/video?inline=1"
                            controls ${autoplay ? "autoplay" : ""}></video>`;
   const video = body.querySelector("video");
   if (seekTo > 0 && video) {
@@ -3582,7 +3648,7 @@ function handleEvent(ev) {
         progress: ev.progress, stage: ev.stage,
       };
       if (!document.getElementById("view-archive").hidden) {
-        refreshExportJobs();
+        updateExportJobProgressInPlace(ev.job_id, ev.progress, ev.stage);
       }
       break;
     case "export_finished":
@@ -4235,6 +4301,13 @@ function createLocationEditor({ location, gpsTriageOn, onChange, onSetHome, onDe
   wrap.appendChild(actions);
 
   // Leaflet map: click-to-set / draggable pin + radius circle
+  if (typeof L === "undefined") {
+    const note = document.createElement("p");
+    note.className = "hint";
+    note.textContent = "Map unavailable offline; enter coordinates manually.";
+    mapDiv.replaceWith(note);
+    return { el: wrap, destroy() {} };
+  }
   const map = L.map(mapDiv).setView([loc.lat, loc.lon], 16);
   mapDiv._locMap = map;
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -4631,9 +4704,14 @@ function renderSecuritySection(pane) {
     }
   });
   document.getElementById("rotate-secret").addEventListener("click", async () => {
-    if (!confirm("Rotate the session secret? You will be logged out.")) return;
-    await api("/api/auth/logout", { method: "POST" });
-    window.location.reload();
+    if (!confirm("Rotate the session secret? Every session will be logged out.")) return;
+    try {
+      await api("/api/settings/rotate-secret", { method: "POST" });
+      state.csrf = null;
+      showLogin();
+    } catch (e) {
+      toast(`Failed to rotate secret: ${e.message || e}`, { type: "error" });
+    }
   });
 }
 

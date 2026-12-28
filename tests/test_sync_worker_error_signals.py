@@ -115,3 +115,42 @@ async def test_clear_sync_error_emits_only_when_was_set():
     hub.events.clear()
     await sw._clear_sync_error()
     assert hub.events == []
+
+
+async def test_cycle_listing_401_preserves_sticky_auth_failure(tmp_path, monkeypatch):
+    """A failed initial listing must NOT emit a kind-less sync_error that clears
+    the sticky auth_failure stored on the Hub."""
+    import asyncio
+    import urllib.error
+
+    from web.services.hub import Hub
+
+    hub = Hub()
+    snap = types.SimpleNamespace(
+        recordings=str(tmp_path),
+        address="cam.local",
+        address_fallback=None,
+        use_html_listing=True,
+    )
+    sw = SyncWorker(db=None, provider=types.SimpleNamespace(get=lambda: snap), hub=hub)
+    sw._loop = asyncio.get_running_loop()
+
+    async def _sel():
+        return ("cam.local", "primary")
+
+    async def _noop(*a, **kw):
+        return None
+
+    def _boom_listing():
+        raise urllib.error.HTTPError("http://cam.local/", 401, "Unauthorized", {}, None)
+
+    monkeypatch.setattr(sw, "_select_active_address", _sel)
+    monkeypatch.setattr(sw, "_emit_disk_pct", _noop)
+    monkeypatch.setattr(sw, "_fetch_listing", _boom_listing)
+
+    did_any = await sw._cycle()
+    assert did_any is False
+    assert hub.last_state["sync_error"] == {
+        "kind": "auth_failure",
+        "message": "camera authentication failed",
+    }

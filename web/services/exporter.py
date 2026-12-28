@@ -492,7 +492,7 @@ def video_codec_args(encoder: str) -> List[str]:
     values fall back to software libx264 so a typo can't brick
     an export."""
     if encoder == "videotoolbox":
-        return ["-c:v", "h264_videotoolbox", "-b:v", "8M"]
+        return ["-c:v", "h264_videotoolbox", "-q:v", "65"]
     if encoder == "nvenc":
         return [
             "-c:v", "h264_nvenc", "-preset", "p5", "-cq", "23",
@@ -1233,8 +1233,19 @@ class ExportWorker:
             [{"channel": "front", "start_ts": lo, "end_ts": hi}], clips,
         )
 
-        res = await self._probe_resolution(pieces[0]["path"])
-        w, h = res if res else (1920, 1080)
+        # Probe max resolution across all unique source paths in the timeline
+        # so starting on a 1080p rear/interior clip never downscales 4K front footage.
+        unique_paths = list(dict.fromkeys(pc["path"] for pc in pieces))
+        probed_res = []
+        for path in unique_paths:
+            r = await self._probe_resolution(path)
+            if r:
+                probed_res.append(r)
+        w, h = (
+            max(probed_res, key=lambda wh: wh[0] * wh[1])
+            if probed_res
+            else (1920, 1080)
+        )
         vf = _with_upload(_scale_filter(w, h, encoder), encoder)
 
         tmp = tempfile.mkdtemp(prefix="vfs_timeline_")
@@ -1304,9 +1315,8 @@ class ExportWorker:
                         *_hw_init_args(encoder),
                         *_hw_decode_args(encoder),
                         "-y",
-                        "-ss", str(pc["ss"]),
+                        "-ss", str(pc["ss"]), "-t", str(pc["t"]),
                         "-i", pc["path"],
-                        "-t", str(pc["t"]),
                         "-an",
                         "-vf", vf,
                         *video_codec_args(encoder),
@@ -1342,7 +1352,7 @@ class ExportWorker:
                 aparts: List[str] = []
                 m = len(audio_pieces)
                 for i, pc in enumerate(audio_pieces):
-                    ap = os.path.join(tmp, f"aud_{i:04d}.m4a")
+                    ap = os.path.join(tmp, f"aud_{i:04d}.wav")
                     await self.broadcast({
                         "type": "export_progress", "job_id": job["id"],
                         "progress": 0.6 + 0.25 * i / max(1, m),
@@ -1353,10 +1363,10 @@ class ExportWorker:
                         [
                             "-y",
                             "-ss", str(pc["ss"]),
-                            "-i", pc["path"],
                             "-t", str(pc["t"]),
+                            "-i", pc["path"],
                             "-vn",
-                            "-c:a", "aac",
+                            "-c:a", "pcm_s16le",
                             ap,
                         ],
                         pc["t"],
@@ -1372,7 +1382,7 @@ class ExportWorker:
                         )
                         return
                     aparts.append(ap)
-                track = os.path.join(tmp, "audio.m4a")
+                track = os.path.join(tmp, "audio.wav")
                 rc, err = await concat_parts(aparts, track, "audio_parts.txt")
                 if rc != 0 or not os.path.exists(track):
                     self._finish(

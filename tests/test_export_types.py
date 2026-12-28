@@ -18,7 +18,11 @@ from web.db import Database
 from web.routers.exports import CreateExport, Segment
 from web.services.exporter import ExportWorker
 
-NEW_TYPES = ("join_tele", "join_interior", "pip_tele", "pip_interior")
+NEW_TYPES = (
+    "join_tele", "join_interior",
+    "pip_front_tele", "pip_front_interior",
+    "pip_tele", "pip_interior",
+)
 OLD_TYPES = ("join_front", "join_rear", "pip", "pip_rear")
 
 
