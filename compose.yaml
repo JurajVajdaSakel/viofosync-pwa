@@ -1,0 +1,50 @@
+services:
+  viofosync:
+    # Build from this repo (`docker compose up -d --build`) or load a prebuilt
+    # v3 image tagged `viofosync:v3` so Docker does not pull the upstream v2 image.
+    image: viofosync:v3
+    # build: .
+    container_name: viofosync
+    restart: unless-stopped
+
+    # Fastify serves native 206 byte-range video streaming directly — the old
+    # optional nginx sidecar container is no longer needed.
+    ports:
+      - "8080:8080"
+
+    # Pass through the Intel iGPU for hardware-accelerated decode/encode (exports & 540p proxies).
+    # Runtime-probes QuickSync (h264_qsv / hevc_qsv) first, then VA-API, then software.
+    # Verify with:
+    #   docker exec viofosync vainfo
+    # and check detected encoders in the Exports tab or GET /api/exports/presets.
+    devices:
+      - /dev/dri:/dev/dri
+
+    # Synology DSM requires the render node group granted explicitly.
+    # Entrypoint runs `exec gosu dashcam` (user-only form) so this group stays active.
+    group_add:
+      - "937"   # Confirmed GID owning /dev/dri/renderD128
+
+    volumes:
+      # Local SSD/disk config directory (SQLite WAL lives here, NOT on /recordings).
+      # Existing v2 config.json and viofosync.db are reused in place — v3 creates
+      # viofosync.db.v2.bak automatically before running additive migrations.
+      - /volume1/docker/viofosync/config:/config
+      # Dashcam recordings archive (reused in place — no re-downloads required).
+      - /volume1/docker/viofosync/recordings:/recordings:rw
+
+    environment:
+      # Verified from `id juraj`: uid=1029(juraj) gid=100(users)
+      PUID: 1029
+      PGID: 100
+
+      # Timezone for log timestamps and journey grouping.
+      TZ: America/Toronto
+
+    # Uses Node 24's built-in fetch (the slim v3 runtime image purges curl).
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/setup/status').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
