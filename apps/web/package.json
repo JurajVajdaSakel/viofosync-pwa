@@ -4,8 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "ng serve",
-    "build": "ng build --configuration production",
+    "sync:maplibre-worker": "node --input-type=module -e \"import fs from 'node:fs'; import { createRequire } from 'node:module'; fs.mkdirSync('public', { recursive: true }); fs.copyFileSync(createRequire(import.meta.url).resolve('maplibre-gl/dist/maplibre-gl-worker.mjs'), 'public/maplibre-gl-worker.mjs');\"",
+    "start": "npm run sync:maplibre-worker && ng serve",
+    "build": "npm run sync:maplibre-worker && ng build --configuration production",
     "typecheck": "tsc -p tsconfig.app.json --noEmit",
     "test": "vitest run"
   },

@@ -1,10 +1,18 @@
-import type { StyleSpecification } from 'maplibre-gl';
+import { setWorkerUrl, type StyleSpecification } from 'maplibre-gl';
+
+let workerConfigured = false;
+function ensureMapLibreWorker(): void {
+  if (workerConfigured || typeof window === 'undefined') return;
+  setWorkerUrl(`${window.location.origin}/maplibre-gl-worker.mjs`);
+  workerConfigured = true;
+}
 
 /**
  * Offline-safe MapLibre GL base style (zero external CDN requests required).
  * Optionally overlays raster tiles when the user enables online geocoding/maps.
  */
 export function buildMapStyle(dark: boolean, allowOnlineTiles = false): StyleSpecification {
+  ensureMapLibreWorker();
   const bg = dark ? '#0f172a' : '#f1f5f9';
   const style: StyleSpecification = {
     version: 8,

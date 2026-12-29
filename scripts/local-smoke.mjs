@@ -58,6 +58,10 @@ async function runChecks(port, configDir) {
   assert(rRoot.status === 200, `GET / returned ${rRoot.status}`);
   assert(String(rRoot.headers['cache-control'] ?? '').includes('no-cache, no-store, must-revalidate'), 'missing no-cache headers');
 
+  const rWorker = await httpReq(port, '/maplibre-gl-worker.mjs');
+  assert(rWorker.status === 200, `GET /maplibre-gl-worker.mjs returned ${rWorker.status}`);
+  assert(String(rWorker.headers['content-type'] ?? '').includes('javascript'), `unexpected worker content-type: ${rWorker.headers['content-type']}`);
+
   const loginBody = JSON.stringify({ password: 'smoke-password' });
   const rLogin = await httpReq(port, '/api/auth/login', {
     method: 'POST',

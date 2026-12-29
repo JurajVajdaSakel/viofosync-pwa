@@ -13,8 +13,46 @@ import {
 import { buildSpeedRouteGeoJson } from '@viofosync/shared';
 import { LngLatBounds, Map as MapLibreMap, Marker, type GeoJSONSource } from 'maplibre-gl';
 import type { ArchiveAnomaly, ArchiveJourneyDto, ArchiveStopDto } from './map-types';
+import { formatClockHm } from '../../core/format';
 import { buildMapStyle } from '../../core/map-style';
 import { ThemeService } from '../../core/theme.service';
+
+const ENDPOINT_OFFSETS: ReadonlyArray<[number, number]> = [
+  [0, 0],
+  [-13, 0],
+  [13, 0],
+  [0, -13],
+  [0, 13],
+  [-11, -11],
+  [11, 11],
+];
+
+function nextMarkerOffset(placed: Array<[number, number]>, lon: number, lat: number): [number, number] {
+  let collisions = 0;
+  for (const [px, py] of placed) {
+    if (Math.abs(lon - px) < 0.0008 && Math.abs(lat - py) < 0.0008) collisions += 1;
+  }
+  placed.push([lon, lat]);
+  return ENDPOINT_OFFSETS[Math.min(collisions, ENDPOINT_OFFSETS.length - 1)];
+}
+
+function makeEndpointEl(
+  text: string,
+  colorClass: string,
+  title: string,
+  onClick: () => void,
+): HTMLDivElement {
+  const el = document.createElement('div');
+  el.className = `h-6 w-6 rounded-full ${colorClass} text-white border-2 border-white shadow-lg flex items-center justify-center text-[10px] font-bold cursor-pointer`;
+  el.style.zIndex = '10';
+  el.textContent = text;
+  el.title = title;
+  el.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    onClick();
+  });
+  return el;
+}
 
 function fitBoundsForJourneys(
   map: MapLibreMap,
@@ -48,7 +86,7 @@ function ensureRouteLayers(map: MapLibreMap, fc: unknown): void {
     type: 'line',
     source: 'routes',
     layout: { 'line-cap': 'round', 'line-join': 'round' },
-    paint: { 'line-width': 7.5, 'line-color': '#0f172a', 'line-opacity': 0.85 },
+    paint: { 'line-width': 8, 'line-color': '#0f172a', 'line-opacity': 0.9 },
   });
   map.addLayer({
     id: 'routes-speed',
@@ -61,7 +99,7 @@ function ensureRouteLayers(map: MapLibreMap, fc: unknown): void {
         'interpolate',
         ['linear'],
         ['get', 'speed_mps'],
-        0, '#64748b',
+        0, '#38bdf8',
         8, '#22c55e',
         18, '#eab308',
         28, '#ef4444',
@@ -73,7 +111,19 @@ function ensureRouteLayers(map: MapLibreMap, fc: unknown): void {
 @Component({
   selector: 'vs-journey-map',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  template: `<div #mapContainer class="vs-gesture-surface h-full w-full min-h-[200px] rounded-lg overflow-hidden border border-[var(--vs-border)]"></div>`,
+  template: `
+    <div class="relative h-full w-full min-h-[200px]">
+      <div #mapContainer class="vs-gesture-surface h-full w-full min-h-[200px] rounded-lg overflow-hidden border border-[var(--vs-border)]"></div>
+      @if (journeys().length > 0) {
+        <div class="pointer-events-none absolute top-2 left-2 z-20 flex items-center gap-2 rounded-md bg-slate-950/80 px-2 py-1 text-[10px] font-medium text-white shadow backdrop-blur-sm border border-white/15">
+          <span class="inline-flex items-center gap-1"><span class="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-500 text-[8px] font-bold">S</span>Start</span>
+          <span class="inline-flex items-center gap-1"><span class="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rose-600 text-[8px] font-bold">E</span>End</span>
+          <span class="inline-flex items-center gap-1"><span class="h-2.5 w-2.5 rounded-full bg-amber-400 border border-white"></span>Stop</span>
+          <span class="inline-flex items-center gap-1"><span class="h-2.5 w-2.5 rounded-full bg-sky-400 border border-white"></span>Now</span>
+        </div>
+      }
+    </div>
+  `,
 })
 export class JourneyMapComponent implements AfterViewInit, OnDestroy {
   private readonly theme = inject(ThemeService);
@@ -89,6 +139,7 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
   private map: MapLibreMap | null = null;
   private puck: Marker | null = null;
   private anomalyMarkers: Marker[] = [];
+  private endpointMarkers: Marker[] = [];
   private loaded = false;
 
   constructor() {
@@ -99,7 +150,7 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
       const sel = this.selectedJourneyIndex();
       if (this.loaded) {
         this.renderRoutes(j, sel);
-        this.renderStopsAndAnomalies(s, a);
+        this.renderStopsAndAnomalies(s, a, j, sel);
       }
     });
     effect(() => {
@@ -120,7 +171,7 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
       this.map.on('load', () => {
         this.loaded = true;
         this.renderRoutes(this.journeys(), this.selectedJourneyIndex());
-        this.renderStopsAndAnomalies(this.stops(), this.anomalies());
+        this.renderStopsAndAnomalies(this.stops(), this.anomalies(), this.journeys(), this.selectedJourneyIndex());
         this.updatePuck(this.currentTs());
       });
       this.map.on('click', (ev) => this.handleMapClick(ev.lngLat.lat, ev.lngLat.lng));
@@ -139,23 +190,71 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
   private clearMarkers(): void {
     for (const m of this.anomalyMarkers) m.remove();
     this.anomalyMarkers = [];
+    for (const m of this.endpointMarkers) m.remove();
+    this.endpointMarkers = [];
+  }
+
+  private renderEndpoints(journeys: readonly ArchiveJourneyDto[], selectedIdx: number | null): void {
+    for (const m of this.endpointMarkers) m.remove();
+    this.endpointMarkers = [];
+    if (!this.map) return;
+    const displayed = selectedIdx !== null ? journeys.filter((j) => j.index === selectedIdx) : journeys;
+    const active = displayed.length > 0 ? displayed : journeys;
+    const multi = active.length > 1;
+    const placed: Array<[number, number]> = [];
+    for (const j of active) {
+      const suffix = multi ? String(j.index + 1) : '';
+      const startOff = nextMarkerOffset(placed, j.start_lon, j.start_lat);
+      const startEl = makeEndpointEl(
+        `S${suffix}`,
+        'bg-emerald-500',
+        `Start: ${j.start_label || 'Start'} (${formatClockHm(j.start_ts)})`,
+        () => this.seekTimestamp.emit(j.start_ts),
+      );
+      this.endpointMarkers.push(
+        new Marker({ element: startEl, offset: startOff }).setLngLat([j.start_lon, j.start_lat]).addTo(this.map),
+      );
+
+      const endOff = nextMarkerOffset(placed, j.end_lon, j.end_lat);
+      const endEl = makeEndpointEl(
+        `E${suffix}`,
+        'bg-rose-600',
+        `End: ${j.end_label || 'End'} (${formatClockHm(j.end_ts)})`,
+        () => this.seekTimestamp.emit(j.end_ts),
+      );
+      this.endpointMarkers.push(
+        new Marker({ element: endEl, offset: endOff }).setLngLat([j.end_lon, j.end_lat]).addTo(this.map),
+      );
+    }
   }
 
   private renderRoutes(journeys: readonly ArchiveJourneyDto[], selectedIdx: number | null): void {
     if (!this.map) return;
     const active = selectedIdx !== null ? journeys.filter((j) => j.index === selectedIdx) : journeys;
     ensureRouteLayers(this.map, buildSpeedRouteGeoJson(active.length > 0 ? active : journeys));
+    this.renderEndpoints(journeys, selectedIdx);
     fitBoundsForJourneys(this.map, journeys, selectedIdx);
   }
 
-  private renderStopsAndAnomalies(stops: readonly ArchiveStopDto[], anomalies: readonly ArchiveAnomaly[]): void {
-    this.clearMarkers();
+  private renderStopsAndAnomalies(
+    stops: readonly ArchiveStopDto[],
+    anomalies: readonly ArchiveAnomaly[],
+    journeys: readonly ArchiveJourneyDto[],
+    selectedIdx: number | null,
+  ): void {
+    for (const m of this.anomalyMarkers) m.remove();
+    this.anomalyMarkers = [];
     if (!this.map) return;
-    for (const s of stops) {
+    const focused = selectedIdx !== null ? journeys.find((j) => j.index === selectedIdx) : undefined;
+    const visibleStops = focused
+      ? stops.filter((s) => s.end_ts >= focused.start_ts - 300 && s.start_ts <= focused.end_ts + 300)
+      : stops;
+    for (const s of visibleStops) {
       const el = document.createElement('div');
       el.className = s.place_kind === 'home'
         ? 'h-3 w-3 rounded-sm bg-emerald-400 border-2 border-white shadow cursor-pointer'
         : 'h-2.5 w-2.5 rounded-full bg-amber-400 border-2 border-white shadow cursor-pointer';
+      el.style.zIndex = '5';
       el.title = s.label || `Stop (${Math.round(s.duration_s / 60)}m)`;
       el.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -167,6 +266,7 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
       if (a.lat === null || a.lon === null) continue;
       const el = document.createElement('div');
       el.className = 'h-3 w-3 rounded-full bg-red-500 border-2 border-white shadow cursor-pointer';
+      el.style.zIndex = '5';
       el.title = `${a.kind} (${a.peak_g}g)`;
       el.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -192,6 +292,7 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
     if (!this.puck) {
       const el = document.createElement('div');
       el.className = 'h-3.5 w-3.5 rounded-full bg-sky-400 border-2 border-white shadow';
+      el.style.zIndex = '20';
       this.puck = new Marker({ element: el }).setLngLat([nearest.lon, nearest.lat]).addTo(this.map);
     } else {
       this.puck.setLngLat([nearest.lon, nearest.lat]);

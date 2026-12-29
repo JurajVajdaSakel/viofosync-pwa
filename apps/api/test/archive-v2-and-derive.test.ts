@@ -151,6 +151,11 @@ describe('Archive 2.0, DeriveService (real FFmpeg), Journeys & Global Search', (
     expect(detail.journeys.length).toBeGreaterThanOrEqual(2);
     expect(detail.journeys[0].start_label).toBe('Home');
     expect(detail.journeys[0].start_place_kind).toBe('home');
+    expect(detail.journeys[0].capture_keys.length).toBeGreaterThan(0);
+    expect(detail.journeys[1].capture_keys.length).toBeGreaterThan(0);
+    expect(detail.journeys[0].capture_keys[0]).toBe(detail.captures[0].key_ts);
+    expect(detail.journeys[1].capture_keys[0]).toBe(detail.captures[1].key_ts);
+    expect(detail.journeys[0].capture_keys[0]).not.toBe(detail.journeys[1].capture_keys[0]);
 
     // Proxy 206 streaming header
     const proxyRes = await activeApp.inject({

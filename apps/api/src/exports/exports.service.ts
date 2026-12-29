@@ -148,12 +148,12 @@ export class ExportsService implements OnModuleInit {
     return rowToDto(row);
   }
 
-  private collectDayGpsPoints(dayRows: ReadonlyArray<{ basename: string; path: string; has_gpx: number }>): GpsPoint[] {
+  private collectDayGpsPoints(dayRows: ReadonlyArray<{ basename: string; path: string; has_gpx: number; timestamp?: number }>): GpsPoint[] {
     const gpsPoints: GpsPoint[] = [];
     for (const r of dayRows) {
       if (!r.has_gpx) continue;
       const p = parseViofoFilename(r.basename);
-      gpsPoints.push(...parseGpxFile(`${r.path}.gpx`, p?.captureEpoch ?? null));
+      gpsPoints.push(...parseGpxFile(`${r.path}.gpx`, r.timestamp ?? p?.timestamp ?? null));
     }
     return gpsPoints;
   }

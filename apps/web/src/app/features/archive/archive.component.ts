@@ -14,6 +14,7 @@ import { ArchiveDaySidebarComponent } from './archive-day-sidebar.component';
 import { ArchiveJourneysPanelComponent } from './archive-journeys-panel.component';
 import { ArchiveSearchPanelComponent } from './archive-search-panel.component';
 import { JourneyMapComponent } from './journey-map.component';
+import { resolveJourneyStartCaptureKey } from './map-types';
 
 @Component({
   selector: 'vs-archive',
@@ -197,12 +198,7 @@ export class ArchiveComponent implements OnInit {
 
   playJourney(j: ArchiveJourneyDto): void {
     this.selectedJourneyIndex.set(j.index);
-    const caps = this.captures();
-    const targetKey =
-      j.capture_keys[0] ??
-      caps.find((c) => c.key_ts + c.duration_s >= j.start_ts)?.key_ts ??
-      caps[0]?.key_ts ??
-      null;
+    const targetKey = resolveJourneyStartCaptureKey(j, this.captures());
     if (targetKey !== null) {
       this.activeKeyTs.set(targetKey);
       this.currentTs.set(targetKey);

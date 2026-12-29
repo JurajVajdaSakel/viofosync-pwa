@@ -202,7 +202,7 @@ export class ArchiveService implements OnModuleInit {
     const gpxPath = `${row.path}.gpx`;
     if (!fs.existsSync(gpxPath)) return;
     const parsed = parseViofoFilename(row.basename);
-    const pts = parseGpxFile(gpxPath, parsed?.captureEpoch ?? null);
+    const pts = parseGpxFile(gpxPath, row.timestamp ?? parsed?.timestamp ?? null);
     const anomalies = detectGpsAnomalies(pts, { brakeThresholdG: brakeG });
     this.db.sqlite.prepare('DELETE FROM clip_anomalies WHERE clip_id = ?').run(row.id);
     if (anomalies.length > 0) {
@@ -288,7 +288,7 @@ export class ArchiveService implements OnModuleInit {
       const fr = new FileRangeReader(r.path);
       try {
         const parsed = parseViofoFilename(r.basename);
-        const pts = await extractMp4GpsTrack(fr, parsed?.captureEpoch ?? null);
+        const pts = await extractMp4GpsTrack(fr, r.timestamp ?? parsed?.timestamp ?? null);
         if (pts.length > 0) {
           fs.writeFileSync(`${r.path}.gpx`, generateGpx(pts));
           this.db.sqlite.prepare('UPDATE clip_index SET has_gpx = 1, gps_examined = 0 WHERE id = ?').run(r.id);
@@ -500,13 +500,13 @@ export class ArchiveService implements OnModuleInit {
     for (const r of rawRows) {
       if (!r.has_gpx || !isGpsCamera(r.camera)) continue;
       const parsed = parseViofoFilename(r.basename);
-      points.push(...parseGpxFile(`${r.path}.gpx`, parsed?.captureEpoch ?? null));
+      points.push(...parseGpxFile(`${r.path}.gpx`, r.timestamp ?? parsed?.timestamp ?? null));
     }
     const anomalyTs = captures.flatMap((c) => c.anomalies.map((a) => a.ts));
     const { journeys, stops } = buildDayJourneysAndStops(
       points,
       day,
-      captures.map((c) => c.key_ts),
+      captures.map((c) => ({ keyTs: c.key_ts, endTs: c.key_ts + c.duration_s })),
       anomalyTs,
       (lat, lon) => this.geocode.resolvePlaceInstant(lat, lon),
     );

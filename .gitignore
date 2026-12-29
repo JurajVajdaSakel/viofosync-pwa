@@ -30,6 +30,7 @@ node_modules/
 dist/
 .angular/
 *.tsbuildinfo
+apps/web/public/maplibre-gl-worker.mjs
 
 # Superpowers brainstorming companion (local mockups)
 .superpowers/

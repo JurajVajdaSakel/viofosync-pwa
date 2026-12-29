@@ -148,7 +148,7 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
   ): Promise<{ skipped: boolean }> {
     try {
       const reader = this.novatek.createRemoteRangeReader(address, item.source_dir, snap.TIMEOUT * 1000);
-      const pts = await extractMp4GpsTrack(reader, parsed.captureEpoch);
+      const pts = await extractMp4GpsTrack(reader, parsed.timestamp);
       this.db.sqlite
         .prepare('UPDATE download_queue SET triage_attempts = 1, triage_last_attempt_at = ? WHERE id = ?')
         .run(now, item.id);
@@ -186,7 +186,7 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     try {
       const fr = new FileRangeReader(dest);
       try {
-        const pts = await extractMp4GpsTrack(fr, parsed.captureEpoch);
+        const pts = await extractMp4GpsTrack(fr, parsed.timestamp);
         if (pts.length > 0) {
           fs.writeFileSync(`${dest}.gpx`, generateGpx(pts));
           return detectGpsAnomalies(pts, { brakeThresholdG }).length;

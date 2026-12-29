@@ -178,12 +178,13 @@ function computeDistanceAndSpeed(pts: readonly GpsPoint[]) {
 export function buildDayJourneysAndStops(
   allPoints: readonly GpsPoint[],
   day: string,
-  captureTimestamps: readonly number[],
+  captures: ReadonlyArray<number | { keyTs: number; endTs: number }>,
   anomalyTimestamps: readonly number[],
   resolvePlace: (lat: number, lon: number) => { label: string | null; kind: ArchiveStopDto['place_kind'] },
 ): { journeys: ArchiveJourneyDto[]; stops: ArchiveStopDto[] } {
   const sorted = [...allPoints].sort((a, b) => a.ts - b.ts);
   const sessions = splitOnTimeGaps(sorted);
+  const captureSpans = captures.map((c) => (typeof c === 'number' ? { keyTs: c, endTs: c + 60 } : c));
   const journeys: ArchiveJourneyDto[] = [];
   const stops: ArchiveStopDto[] = [];
 
@@ -227,7 +228,7 @@ export function buildDayJourneysAndStops(
         duration_s: Math.max(1, eTs - sTs),
         max_speed_mps: Math.round(stats.maxSpeedMps * 100) / 100,
         avg_speed_mps: Math.round(stats.avgSpeedMps * 100) / 100,
-        capture_keys: captureTimestamps.filter((ts) => ts >= sTs - 60 && ts <= eTs + 60),
+        capture_keys: captureSpans.filter((c) => c.endTs >= sTs && c.keyTs <= eTs).map((c) => c.keyTs),
         anomaly_count: anomalyTimestamps.filter((ts) => ts >= sTs - 60 && ts <= eTs + 60).length,
         points: toTrackPoints(pts),
       });
