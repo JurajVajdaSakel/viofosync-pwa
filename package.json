@@ -12,9 +12,9 @@
   },
   "scripts": {
     "build": "npm run build -w @viofosync/shared && npm run build -w @viofosync/api && npm run build -w @viofosync/web",
-    "typecheck": "npm run typecheck -w @viofosync/shared && npm run typecheck -w @viofosync/api && npm run typecheck -w @viofosync/web",
+    "typecheck": "npm run build -w @viofosync/shared && npm run typecheck -w @viofosync/shared && npm run typecheck -w @viofosync/api && npm run typecheck -w @viofosync/web",
     "lint": "node scripts/verify-agentic-invariants.mjs && fallow dead-code --quiet && fallow architecture --quiet",
-    "test": "npm test -w @viofosync/shared && npm test -w @viofosync/api && npm test -w @viofosync/web",
+    "test": "npm run build -w @viofosync/shared && npm test -w @viofosync/shared && npm test -w @viofosync/api && npm test -w @viofosync/web",
     "local": "node scripts/local-test.mjs",
     "local:demo": "node scripts/local-test.mjs --seed --mock-camera",
     "local:reset": "node scripts/local-test.mjs --reset --seed --mock-camera",

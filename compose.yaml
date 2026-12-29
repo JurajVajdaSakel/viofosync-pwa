@@ -1,8 +1,9 @@
 services:
   viofosync:
-    # Build from this repo (`docker compose up -d --build`) or load a prebuilt
-    # v3 image tagged `viofosync:v3` so Docker does not pull the upstream v2 image.
-    image: viofosync:v3
+    # Prebuilt automatically by GitHub Actions (GHCR). Deploy or update with:
+    #   docker compose -f compose.yaml pull && docker compose -f compose.yaml up -d --remove-orphans
+    # Uncomment `build: .` below only if you prefer building directly on the NAS.
+    image: ghcr.io/jurajvajdasakel/viofosync-pwa:latest
     # build: .
     container_name: viofosync
     restart: unless-stopped
