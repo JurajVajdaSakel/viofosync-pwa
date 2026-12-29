@@ -6,9 +6,11 @@ import { ConfigModule } from './config/config.module.js';
 import { SettingsController } from './config/settings.controller.js';
 import { DbModule } from './db/db.module.js';
 import { DebugModule } from './debug/debug.module.js';
+import { GpsModule } from './gps/gps.module.js';
 import { HubModule } from './hub/hub.module.js';
 import { ImportsModule } from './imports/imports.module.js';
 import { LogsModule } from './logs/logs.module.js';
+import { MediaModule } from './media/media.module.js';
 import { MqttModule } from './mqtt/mqtt.module.js';
 import { NovatekModule } from './novatek/novatek.module.js';
 import { QueueModule } from './queue/queue.module.js';
@@ -22,6 +24,8 @@ import { StorageModule } from './storage/storage.module.js';
     AuthModule,
     HubModule,
     LogsModule,
+    GpsModule,
+    MediaModule,
     CamerasModule,
     NovatekModule,
     StorageModule,

@@ -7,6 +7,7 @@ import {
   PAIR_TOLERANCE_S,
   SettingsSchema,
   commandSupportStatus,
+  computeDriftCorrection,
   detectModel,
   exportDownloadName,
   groupCaptures,
@@ -179,5 +180,23 @@ describe('settings schema & migrations', () => {
     expect(validatePartialSettings({ MQTT_PASSWORD: MASKED_SECRET, THEME: 'light' })).toEqual({ THEME: 'light' });
     expect(() => validateNewPassword('short')).toThrow();
     expect(() => validateNewPassword('valid-password-123')).not.toThrow();
+  });
+});
+
+describe('multicam drift correction', () => {
+  it('applies deadband, micro-rate steering, and hard seek snap thresholds', () => {
+    expect(computeDriftCorrection(10.0, 10.015)).toMatchObject({ action: 'none', rate: 1 });
+    const slowDown = computeDriftCorrection(10.0, 10.08, 1);
+    expect(slowDown.action).toBe('rate');
+    expect(slowDown.rate).toBeGreaterThanOrEqual(0.97);
+    expect(slowDown.rate).toBeLessThan(1);
+
+    const speedUp = computeDriftCorrection(10.0, 9.93, 1);
+    expect(speedUp.action).toBe('rate');
+    expect(speedUp.rate).toBeLessThanOrEqual(1.03);
+    expect(speedUp.rate).toBeGreaterThan(1);
+
+    const snap = computeDriftCorrection(12.5, 13.0, 1);
+    expect(snap).toMatchObject({ action: 'seek', targetTime: 12.5, rate: 1 });
   });
 });

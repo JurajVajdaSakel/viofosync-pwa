@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { AsyncSemaphore } from '../common/semaphore.js';
 
 export class CameraUnreachableError extends Error {
   constructor(message: string) {
@@ -7,34 +8,9 @@ export class CameraUnreachableError extends Error {
   }
 }
 
-class Semaphore {
-  private active = 0;
-  private readonly waiters: Array<() => void> = [];
-
-  constructor(private readonly max: number) {}
-
-  get currentActive(): number {
-    return this.active;
-  }
-
-  async run<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.active >= this.max) {
-      await new Promise<void>((resolve) => this.waiters.push(resolve));
-    }
-    this.active += 1;
-    try {
-      return await fn();
-    } finally {
-      this.active -= 1;
-      const next = this.waiters.shift();
-      if (next) next();
-    }
-  }
-}
-
 interface HostCoord {
-  httpSem: Semaphore;
-  controlMutex: Semaphore;
+  httpSem: AsyncSemaphore;
+  controlMutex: AsyncSemaphore;
 }
 
 /**
@@ -51,8 +27,8 @@ export class CameraConnectionCoordinator {
     let c = this.hosts.get(key);
     if (!c) {
       c = {
-        httpSem: new Semaphore(3),
-        controlMutex: new Semaphore(1),
+        httpSem: new AsyncSemaphore(3),
+        controlMutex: new AsyncSemaphore(1),
       };
       this.hosts.set(key, c);
     }

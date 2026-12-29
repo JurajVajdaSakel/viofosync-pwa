@@ -36,7 +36,7 @@ export const routes: Routes = [
       { path: '', pathMatch: 'full', redirectTo: 'queue' },
       {
         path: 'archive',
-        loadComponent: () => import('./features/archive/archive-shell.component').then((m) => m.ArchiveShellComponent),
+        loadComponent: () => import('./features/archive/archive.component').then((m) => m.ArchiveComponent),
       },
       {
         path: 'editor',

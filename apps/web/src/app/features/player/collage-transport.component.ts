@@ -1,0 +1,126 @@
+import { HttpClient } from '@angular/common/http';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, model, output, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { firstValueFrom } from 'rxjs';
+import { ButtonModule } from 'primeng/button';
+import { SelectModule } from 'primeng/select';
+import type { ClipAnomalyDto, WaveformPeaksDto } from '@viofosync/shared';
+
+const RATE_OPTIONS = [
+  { label: '0.25x', value: 0.25 },
+  { label: '0.5x', value: 0.5 },
+  { label: '1x', value: 1 },
+  { label: '1.5x', value: 1.5 },
+  { label: '2x', value: 2 },
+];
+
+@Component({
+  selector: 'vs-collage-transport',
+  imports: [FormsModule, ButtonModule, SelectModule],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <div class="flex flex-col gap-2">
+      <div
+        class="relative h-10 rounded-lg vs-surface-alt overflow-hidden flex items-end gap-px px-1 cursor-pointer"
+        (click)="seekByBar($event)"
+      >
+        @for (pk of waveformBars(); track $index) {
+          <div class="flex-1 bg-[var(--vs-accent)]/50 rounded-t" [style.height.%]="Math.max(8, pk * 100)"></div>
+        }
+        @for (a of anomalies(); track a.id) {
+          <div
+            class="absolute top-0 bottom-0 w-1 bg-red-500"
+            [style.left.%]="anomalyPct(a)"
+            [title]="a.kind + ' ' + a.peak_g + 'g'"
+          ></div>
+        }
+        <div class="absolute top-0 bottom-0 w-0.5 bg-white shadow" [style.left.%]="progressPct()"></div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <p-button [icon]="playing() ? 'pi pi-pause' : 'pi pi-play'" size="small" (onClick)="togglePlay.emit()" />
+        <p-button icon="pi pi-step-backward" size="small" severity="secondary" (onClick)="stepFrame.emit(-1)" />
+        <p-button icon="pi pi-step-forward" size="small" severity="secondary" (onClick)="stepFrame.emit(1)" />
+        <span class="font-mono text-[var(--vs-muted)]">{{ currentTime().toFixed(1) }}s / {{ duration().toFixed(1) }}s</span>
+
+        <p-select
+          [ngModel]="rate()"
+          (ngModelChange)="rateChange.emit($event)"
+          [options]="rateOptions"
+          optionLabel="label"
+          optionValue="value"
+          class="w-24"
+        />
+
+        <div class="flex items-center gap-2 ml-auto text-[11px] text-[var(--vs-muted)]">
+          <label class="flex items-center gap-1">
+            Contrast
+            <input type="range" min="1" max="2.4" step="0.1" [(ngModel)]="contrast" class="w-16" />
+          </label>
+          <label class="flex items-center gap-1">
+            Bright
+            <input type="range" min="0.8" max="2.0" step="0.1" [(ngModel)]="brightness" class="w-16" />
+          </label>
+        </div>
+      </div>
+    </div>
+  `,
+})
+export class CollageTransportComponent {
+  private readonly http = inject(HttpClient);
+
+  readonly clipId = input<number | null>(null);
+  readonly captureKeyTs = input(0);
+  readonly anomalies = input<readonly ClipAnomalyDto[]>([]);
+  readonly currentTime = input(0);
+  readonly duration = input(60);
+  readonly playing = input(false);
+  readonly rate = input(1);
+  readonly contrast = model(1);
+  readonly brightness = model(1);
+
+  readonly togglePlay = output<void>();
+  readonly stepFrame = output<-1 | 1>();
+  readonly seek = output<number>();
+  readonly rateChange = output<number>();
+
+  private readonly waveform = signal<WaveformPeaksDto | null>(null);
+  readonly rateOptions = RATE_OPTIONS;
+  readonly Math = Math;
+
+  readonly progressPct = computed(() => Math.min(100, (this.currentTime() / Math.max(1, this.duration())) * 100));
+  readonly waveformBars = computed(() => {
+    const peaks = this.waveform()?.peaks ?? [];
+    if (peaks.length <= 80) return peaks;
+    const step = Math.ceil(peaks.length / 80);
+    const out: number[] = [];
+    for (let i = 0; i < peaks.length; i += step) out.push(Math.max(...peaks.slice(i, i + step)));
+    return out;
+  });
+
+  constructor() {
+    effect(() => {
+      const id = this.clipId();
+      if (id) void this.loadWaveform(id);
+      else this.waveform.set(null);
+    });
+  }
+
+  anomalyPct(a: ClipAnomalyDto): number {
+    return Math.min(100, Math.max(0, ((a.ts - this.captureKeyTs()) / Math.max(1, this.duration())) * 100));
+  }
+
+  seekByBar(ev: MouseEvent): void {
+    const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+    const frac = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
+    this.seek.emit(frac * this.duration());
+  }
+
+  private async loadWaveform(id: number): Promise<void> {
+    try {
+      this.waveform.set(await firstValueFrom(this.http.get<WaveformPeaksDto>(`/api/archive/clip/${id}/waveform`)));
+    } catch {
+      this.waveform.set(null);
+    }
+  }
+}

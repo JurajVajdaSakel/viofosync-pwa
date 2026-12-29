@@ -9,8 +9,10 @@ import { ArchiveService } from '../src/archive/archive.service.js';
 import { CameraConnectionCoordinator } from '../src/cameras/coordinator.service.js';
 import { SettingsService } from '../src/config/settings.service.js';
 import { DbService } from '../src/db/db.service.js';
+import { GeocodeService } from '../src/gps/geocode.service.js';
 import { HubService } from '../src/hub/hub.service.js';
 import { LogsService } from '../src/logs/logs.service.js';
+import { DeriveService } from '../src/media/derive.service.js';
 import { NovatekService } from '../src/novatek/novatek.service.js';
 import { AuthService } from '../src/auth/auth.service.js';
 import { QueueService } from '../src/queue/queue.service.js';
@@ -179,7 +181,9 @@ describe('SyncWorker GPS triage, DELETE_AFTER_DOWNLOAD & .import-staging recover
     const coord = new CameraConnectionCoordinator();
     const novatek = new NovatekService(coord);
     const storage = new StorageService(settings, db);
-    const archive = new ArchiveService(db, settings, hub);
+    const derive = new DeriveService(settings, db);
+    const geocode = new GeocodeService(db, settings, logs);
+    const archive = new ArchiveService(db, settings, hub, derive, geocode);
     const queue = new QueueService(db, settings, hub);
     const worker = new SyncWorkerService(settings, db, queue, archive, storage, novatek, coord, hub, logs);
 
@@ -235,7 +239,10 @@ describe('SyncWorker GPS triage, DELETE_AFTER_DOWNLOAD & .import-staging recover
     const db = new DbService();
     const auth = new AuthService(settings);
     const hub = new HubService(auth);
-    const archive = new ArchiveService(db, settings, hub);
+    const logs = new LogsService(db, hub);
+    const derive = new DeriveService(settings, db);
+    const geocode = new GeocodeService(db, settings, logs);
+    const archive = new ArchiveService(db, settings, hub, derive, geocode);
 
     const recovered = archive.recoverStaging();
     expect(recovered).toBe(1);
