@@ -43,6 +43,10 @@ export const routes: Routes = [
         loadComponent: () => import('./features/archive/archive.component').then((m) => m.ArchiveComponent),
       },
       {
+        path: 'journeys',
+        loadComponent: () => import('./features/journeys/journeys.component').then((m) => m.JourneysComponent),
+      },
+      {
         path: 'editor',
         loadComponent: () => import('./features/editor/editor.component').then((m) => m.EditorComponent),
       },

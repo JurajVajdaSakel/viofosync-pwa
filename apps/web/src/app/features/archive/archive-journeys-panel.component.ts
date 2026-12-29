@@ -1,9 +1,9 @@
 import { HttpClient } from '@angular/common/http';
 import { ChangeDetectionStrategy, Component, effect, inject, input, output } from '@angular/core';
-import { firstValueFrom } from 'rxjs';
 import type { ArchiveJourneyDto } from '@viofosync/shared';
 import { formatClockHm } from '../../core/format';
 import { VsButtonComponent, VsTooltipDirective } from '../../shared/ui';
+import { resolveMissingJourneyLabels } from './journey-labels';
 
 @Component({
   selector: 'vs-archive-journeys-panel',
@@ -74,40 +74,9 @@ export class ArchiveJourneysPanelComponent {
     });
   }
 
-  private async geocodeOne(lat: number, lon: number) {
-    return firstValueFrom(
-      this.http.get<{ label: string | null; kind: ArchiveJourneyDto['start_place_kind'] }>('/api/archive/geocode', {
-        params: { lat: String(lat), lon: String(lon) },
-      }),
-    );
-  }
-
-  private async tryGeocodeEndpoint(j: ArchiveJourneyDto, which: 'start' | 'end'): Promise<boolean> {
-    const labelKey = which === 'start' ? 'start_label' : 'end_label';
-    const kindKey = which === 'start' ? 'start_place_kind' : 'end_place_kind';
-    if (j[labelKey] || j[kindKey] !== null) return false;
-    const lat = which === 'start' ? j.start_lat : j.end_lat;
-    const lon = which === 'start' ? j.start_lon : j.end_lon;
-    try {
-      const res = await this.geocodeOne(lat, lon);
-      if (!res.label) return false;
-      j[labelKey] = res.label;
-      j[kindKey] = res.kind;
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   private async resolveMissingLabels(list: readonly ArchiveJourneyDto[]): Promise<void> {
     const dayKey = list[0]?.day;
-    let changed = false;
-    const next = list.map((j) => ({ ...j }));
-    for (const j of next.slice(0, 6)) {
-      const s = await this.tryGeocodeEndpoint(j, 'start');
-      const e = await this.tryGeocodeEndpoint(j, 'end');
-      changed = changed || s || e;
-    }
-    if (changed && this.journeys()[0]?.day === dayKey) this.labelsUpdated.emit(next);
+    const { changed, items } = await resolveMissingJourneyLabels(this.http, list, 6);
+    if (changed && this.journeys()[0]?.day === dayKey) this.labelsUpdated.emit(items);
   }
 }

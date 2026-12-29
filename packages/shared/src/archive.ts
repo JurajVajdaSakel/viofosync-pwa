@@ -100,6 +100,11 @@ export interface ArchiveJourneyDto {
   points: JourneyTrackPointDto[];
 }
 
+export interface JourneyListItemDto extends Omit<ArchiveJourneyDto, 'points'> {
+  clip_count: number;
+  preview_clip_id: number | null;
+}
+
 export interface ArchiveDayDetailDto {
   day: string;
   captures: ArchiveCaptureGroupDto[];

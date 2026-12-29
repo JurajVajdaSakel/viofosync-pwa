@@ -16,6 +16,7 @@ import {
   type ArchiveSummaryDto,
   type CameraChannel,
   type ClipAnomalyDto,
+  type JourneyListItemDto,
 } from '@viofosync/shared';
 import { CamerasService } from '../cameras/cameras.service.js';
 import { purgeClipArtifactsAndRows } from '../common/clip-cleanup.js';
@@ -511,6 +512,50 @@ export class ArchiveService implements OnModuleInit {
       (lat, lon) => this.geocode.resolvePlaceInstant(lat, lon),
     );
     return { day, captures, journeys, stops };
+  }
+
+  listJourneys(opts?: { cameraId?: number; q?: string; limit?: number }): {
+    total: number;
+    journeys: JourneyListItemDto[];
+  } {
+    const where = opts?.cameraId ? 'has_gpx = 1 AND camera_id = ?' : 'has_gpx = 1';
+    const dayRows = this.db.sqlite
+      .prepare(`SELECT DISTINCT ${SQL_DAY_EXPR} AS d FROM clip_index WHERE ${where} ORDER BY d DESC`)
+      .all(...(opts?.cameraId ? [opts.cameraId] : [])) as Array<{ d: string }>;
+
+    const needle = opts?.q?.trim().toLowerCase() ?? '';
+    const items: JourneyListItemDto[] = [];
+
+    for (const { d } of dayRows) {
+      if (!d) continue;
+      const detail = this.getDayDetail(d, { cameraId: opts?.cameraId });
+      const capByKey = new Map(detail.captures.map((c) => [c.key_ts, c]));
+
+      for (const j of detail.journeys) {
+        if (needle) {
+          const hay = `${j.day} ${j.start_label ?? ''} ${j.end_label ?? ''}`.toLowerCase();
+          if (!hay.includes(needle)) continue;
+        }
+        let matched = j.capture_keys
+          .map((k) => capByKey.get(k))
+          .filter((c): c is ArchiveCaptureGroupDto => Boolean(c));
+        if (matched.length === 0) {
+          matched = detail.captures.filter((c) => c.key_ts + c.duration_s >= j.start_ts && c.key_ts <= j.end_ts);
+        }
+        const firstCap = matched[0];
+        const previewClipId = firstCap?.slots.front?.id ?? Object.values(firstCap?.slots ?? {})[0]?.id ?? null;
+        const { points: _pts, ...rest } = j;
+        items.push({
+          ...rest,
+          clip_count: matched.length,
+          preview_clip_id: previewClipId,
+        });
+      }
+    }
+
+    items.sort((a, b) => b.start_ts - a.start_ts);
+    const maxItems = Math.max(1, Math.min(300, opts?.limit ?? 100));
+    return { total: items.length, journeys: items.slice(0, maxItems) };
   }
 
   listAllDayKeys(): string[] {

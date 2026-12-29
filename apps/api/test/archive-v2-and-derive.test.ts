@@ -157,6 +157,20 @@ describe('Archive 2.0, DeriveService (real FFmpeg), Journeys & Global Search', (
     expect(detail.journeys[1].capture_keys[0]).toBe(detail.captures[1].key_ts);
     expect(detail.journeys[0].capture_keys[0]).not.toBe(detail.journeys[1].capture_keys[0]);
 
+    // GET /api/archive/journeys returns newest-first summary items without heavy points[]
+    const jListRes = await activeApp.inject({
+      method: 'GET',
+      url: '/api/archive/journeys',
+      headers: { cookie },
+    });
+    expect(jListRes.statusCode).toBe(200);
+    const jList = jListRes.json();
+    expect(jList.journeys.length).toBeGreaterThanOrEqual(2);
+    expect(jList.journeys[0].start_ts).toBeGreaterThanOrEqual(jList.journeys[1].start_ts);
+    expect(jList.journeys[0].clip_count).toBeGreaterThanOrEqual(1);
+    expect(jList.journeys[0].preview_clip_id).toBeTruthy();
+    expect('points' in jList.journeys[0]).toBe(false);
+
     // Non-blocking waveform request on uncached clip (f2) returns immediately with empty peaks
     const clip2 = archive.getAllDayRows('2026-03-15').find((r) => r.basename === '2026_0315_141500_0004F.MP4')!;
     const nbWaveRes = await activeApp.inject({

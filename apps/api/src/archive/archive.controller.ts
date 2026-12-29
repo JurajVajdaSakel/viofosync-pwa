@@ -102,6 +102,19 @@ export class ArchiveController {
     };
   }
 
+  @Get('journeys')
+  journeys(
+    @Query('camera_id') cameraId?: string,
+    @Query('q') q?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.archive.listJourneys({
+      cameraId: cameraId ? Number(cameraId) : undefined,
+      q,
+      limit: limit ? Number(limit) : undefined,
+    });
+  }
+
   @Get('search')
   search(
     @Query('q') q?: string,

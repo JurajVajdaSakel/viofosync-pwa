@@ -14,7 +14,12 @@ import { ArchiveDaySidebarComponent } from './archive-day-sidebar.component';
 import { ArchiveJourneysPanelComponent } from './archive-journeys-panel.component';
 import { ArchiveSearchPanelComponent } from './archive-search-panel.component';
 import { JourneyMapComponent } from './journey-map.component';
-import { resolveJourneyStartCaptureKey } from './map-types';
+import {
+  applySeekTimestamp,
+  fetchCameraVehicles,
+  findActiveAndNextCapture,
+  resolveJourneyStartCaptureKey,
+} from './map-types';
 
 @Component({
   selector: 'vs-archive',
@@ -119,27 +124,13 @@ export class ArchiveComponent implements OnInit {
   readonly selectedVehicleId = signal<number | null>(null);
 
   readonly captures = computed(() => this.dayDetail()?.captures ?? []);
-  readonly activeCapture = computed<ArchiveCaptureGroupDto | null>(() => {
-    const key = this.activeKeyTs();
-    const list = this.captures();
-    return list.find((c) => c.key_ts === key) ?? list[0] ?? null;
-  });
-  readonly nextCapture = computed<ArchiveCaptureGroupDto | null>(() => {
-    const cur = this.activeCapture();
-    const list = this.captures();
-    if (!cur) return null;
-    const idx = list.findIndex((c) => c.key_ts === cur.key_ts);
-    return idx >= 0 && idx + 1 < list.length ? list[idx + 1] : null;
-  });
+  private readonly capturePair = computed(() => findActiveAndNextCapture(this.captures(), this.activeKeyTs()));
+  readonly activeCapture = computed<ArchiveCaptureGroupDto | null>(() => this.capturePair().active);
+  readonly nextCapture = computed<ArchiveCaptureGroupDto | null>(() => this.capturePair().next);
   readonly allDayAnomalies = computed(() => this.captures().flatMap((c) => c.anomalies));
 
   async ngOnInit(): Promise<void> {
-    try {
-      const res = await firstValueFrom(this.http.get<{ cameras: CameraVehicleDto[] }>('/api/cameras'));
-      this.vehicles.set(res.cameras);
-    } catch {
-      this.vehicles.set([]);
-    }
+    this.vehicles.set(await fetchCameraVehicles(this.http));
     await this.loadDays();
   }
 
@@ -208,9 +199,7 @@ export class ArchiveComponent implements OnInit {
   }
 
   seekByTimestamp(ts: number): void {
-    const cap = this.captures().find((c) => ts >= c.key_ts && ts <= c.key_ts + c.duration_s);
-    if (cap) this.activeKeyTs.set(cap.key_ts);
-    this.currentTs.set(ts);
+    applySeekTimestamp(this.captures(), ts, (k) => this.activeKeyTs.set(k), (t) => this.currentTs.set(t));
   }
 
   advanceCapture(): void {

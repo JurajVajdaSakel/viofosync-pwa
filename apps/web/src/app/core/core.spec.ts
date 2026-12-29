@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ArchiveCaptureGroupDto, ArchiveJourneyDto } from '@viofosync/shared';
-import { resolveJourneyStartCaptureKey } from '../features/archive/map-types';
+import { filterCapturesForJourney, resolveJourneyStartCaptureKey } from '../features/archive/map-types';
 import { WsProgressService } from './ws-progress.service';
 import { formatBytes, formatClockHm } from './format';
 
@@ -88,5 +88,10 @@ describe('resolveJourneyStartCaptureKey', () => {
     const jLate = makeJourney(2, 5200, 5300, []);
     expect(resolveJourneyStartCaptureKey(jLate, caps)).toBe(5060);
     expect(resolveJourneyStartCaptureKey(j1, [])).toBeNull();
+
+    // filterCapturesForJourney strictly returns the selected journey's captures
+    expect(filterCapturesForJourney(j1, caps).map((c) => c.key_ts)).toEqual([1000, 1060]);
+    expect(filterCapturesForJourney(j2, caps).map((c) => c.key_ts)).toEqual([5000, 5060]);
+    expect(filterCapturesForJourney(j2NoKeys, caps).map((c) => c.key_ts)).toEqual([5000, 5060]);
   });
 });
