@@ -157,6 +157,16 @@ describe('Archive 2.0, DeriveService (real FFmpeg), Journeys & Global Search', (
     expect(detail.journeys[1].capture_keys[0]).toBe(detail.captures[1].key_ts);
     expect(detail.journeys[0].capture_keys[0]).not.toBe(detail.journeys[1].capture_keys[0]);
 
+    // Non-blocking waveform request on uncached clip (f2) returns immediately with empty peaks
+    const clip2 = archive.getAllDayRows('2026-03-15').find((r) => r.basename === '2026_0315_141500_0004F.MP4')!;
+    const nbWaveRes = await activeApp.inject({
+      method: 'GET',
+      url: `/api/archive/clip/${clip2.id}/waveform?non_blocking=1`,
+      headers: { cookie },
+    });
+    expect(nbWaveRes.statusCode).toBe(200);
+    expect(nbWaveRes.json().peaks).toEqual([]);
+
     // Proxy 206 streaming header
     const proxyRes = await activeApp.inject({
       method: 'GET',

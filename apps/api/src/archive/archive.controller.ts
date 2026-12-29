@@ -158,7 +158,7 @@ export class ArchiveController {
   @Get('clip/:id/filmstrip.jpg')
   async filmstripImg(@Param('id') idStr: string, @Res() reply: FastifyReply) {
     const clip = this.requireClip(idStr);
-    const out = await this.derive.getFilmstripNonBlocking(clip.id, clip.path);
+    const out = this.derive.getFilmstripNonBlocking(clip.id);
     if (out) {
       reply.header('Content-Type', 'image/jpeg');
       reply.header('Cache-Control', 'public, max-age=86400');
@@ -176,8 +176,13 @@ export class ArchiveController {
   }
 
   @Get('clip/:id/waveform')
-  async waveform(@Param('id') idStr: string) {
+  async waveform(@Param('id') idStr: string, @Query('non_blocking') nonBlocking?: string) {
     const clip = this.requireClip(idStr);
+    if (nonBlocking === '1' || nonBlocking === 'true') {
+      const cached = this.derive.getWaveformNonBlocking(clip.id);
+      if (cached) return cached;
+      return { clip_id: clip.id, duration_s: 0, buckets_per_sec: 10, peaks: [] };
+    }
     const out = await this.derive.ensureWaveform(clip.id, clip.path);
     if (!out) return { clip_id: clip.id, duration_s: 0, buckets_per_sec: 10, peaks: [] };
     return out;

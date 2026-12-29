@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ArchiveCaptureGroupDto, ArchiveJourneyDto } from '@viofosync/shared';
 import { resolveEditorShortcut } from './editor-shortcuts';
 import { createDefaultBlurBox, interpolateTelemetryAt, resolveCaptureAtTimestamp } from './editor-telemetry';
-import { buildFilmstripTracks } from './editor-timeline-helpers';
+import { buildFilmstripTracks, buildSpeedCurvePoints } from './editor-timeline-helpers';
 
 describe('resolveEditorShortcut', () => {
   it('maps editor keys and handles Shift+Arrow', () => {
@@ -130,5 +130,47 @@ describe('editor telemetry & capture lookup', () => {
 
     const capped = buildFilmstripTracks(manyCaptures, 0, 5000, 3);
     expect(capped[0].tiles).toHaveLength(3);
+    expect(capped[0].tiles.map((t) => t.key)).toEqual(['front_1', 'front_6', 'front_10']);
+  });
+
+  it('downsamples speed curve SVG vertices and runs binary search on large days and tracks', () => {
+    const densePoints = Array.from({ length: 1000 }, (_, i) => ({
+      ts: 1000 + i,
+      lat: 43.65 + i * 0.0001,
+      lon: -79.38 - i * 0.0001,
+      speed_mps: 10 + (i % 15),
+      bearing: 90,
+    }));
+    const bigJourney: ArchiveJourneyDto = {
+      ...journeys[0],
+      start_ts: 1000,
+      end_ts: 1999,
+      points: densePoints,
+    };
+    const svg = buildSpeedCurvePoints([bigJourney], 1000, 2000);
+    const vertices = svg.split(' ').filter(Boolean);
+    expect(vertices.length).toBeLessThanOrEqual(250);
+    expect(vertices.length).toBeGreaterThan(200);
+
+    const hudSnap = interpolateTelemetryAt([bigJourney], 1500, 'km');
+    expect(hudSnap?.tracePointsSvg.split(' ').filter(Boolean).length).toBeLessThanOrEqual(40);
+    expect(hudSnap?.speedLabel).toBe('54 km/h');
+
+    const manyCaps: ArchiveCaptureGroupDto[] = Array.from({ length: 500 }, (_, i) => ({
+      key_ts: 1000 + i * 60,
+      kind: 'normal',
+      duration_s: 60,
+      channels: ['front'],
+      anomalies: [],
+      slots: {},
+    }));
+    expect(resolveCaptureAtTimestamp(manyCaps, 500)?.capture.key_ts).toBe(1000);
+    expect(resolveCaptureAtTimestamp(manyCaps, 1000)?.capture.key_ts).toBe(1000);
+    expect(resolveCaptureAtTimestamp(manyCaps, 1000 + 250 * 60 + 15)).toMatchObject({
+      capture: { key_ts: 1000 + 250 * 60 },
+      offsetS: 15,
+    });
+    expect(resolveCaptureAtTimestamp(manyCaps, 1000 + 250 * 60)?.capture.key_ts).toBe(1000 + 250 * 60);
+    expect(resolveCaptureAtTimestamp(manyCaps, 99_999)?.capture.key_ts).toBe(1000 + 499 * 60);
   });
 });

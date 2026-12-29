@@ -2,6 +2,7 @@ import { HttpClient } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
   Component,
+  OnDestroy,
   computed,
   effect,
   inject,
@@ -61,8 +62,8 @@ type TimelineDrag =
           class="vs-gesture-surface relative flex flex-col gap-1.5 p-2 min-h-[160px]"
           [style.width.%]="zoom() * 100"
           (pointermove)="onPointerMove($event)"
-          (pointerup)="drag = null"
-          (pointercancel)="drag = null"
+          (pointerup)="endDrag()"
+          (pointercancel)="endDrag()"
         >
           <!-- Ruler & Segment Switch Track -->
           <div class="relative h-8 rounded bg-[var(--vs-surface)] border border-[var(--vs-border)] cursor-pointer" vsTooltip="Click ruler to scrub playhead; drag green/red edges to trim" (click)="seekByPointer($event)">
@@ -120,6 +121,7 @@ type TimelineDrag =
                     [src]="tile.src"
                     alt=""
                     loading="lazy"
+                    decoding="async"
                     class="absolute top-0 bottom-0 h-full object-cover opacity-85 pointer-events-none"
                     [style.left.%]="tile.leftPct"
                     [style.width.%]="tile.widthPct"
@@ -176,7 +178,7 @@ type TimelineDrag =
     </div>
   `,
 })
-export class EditorTimelineComponent {
+export class EditorTimelineComponent implements OnDestroy {
   private readonly http = inject(HttpClient);
 
   readonly captures = input<readonly ArchiveCaptureGroupDto[]>([]);
@@ -205,6 +207,11 @@ export class EditorTimelineComponent {
   private readonly waveSamples = signal<Array<{ ts: number; peak: number }>>([]);
   readonly failedTiles = signal<ReadonlySet<string>>(new Set());
   private lastWaveKey = '';
+  private waveRunId = 0;
+  private destroyed = false;
+  private dragRafId: number | null = null;
+  private pendingDrag: { clientX: number; container: HTMLElement } | null = null;
+  private lastDragTs: number | null = null;
   readonly Math = Math;
   drag: TimelineDrag | null = null;
 
@@ -230,6 +237,20 @@ export class EditorTimelineComponent {
       if (targets.length > 0) void this.loadWaveforms(targets, key);
       else this.waveSamples.set([]);
     });
+  }
+
+  ngOnDestroy(): void {
+    this.destroyed = true;
+    this.waveRunId += 1;
+    this.cancelPendingDragRaf();
+  }
+
+  private cancelPendingDragRaf(): void {
+    if (this.dragRafId !== null) {
+      cancelAnimationFrame(this.dragRafId);
+      this.dragRafId = null;
+    }
+    this.pendingDrag = null;
   }
 
   markTileFailed(key: string): void {
@@ -263,29 +284,68 @@ export class EditorTimelineComponent {
     ev.preventDefault();
     (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
     this.drag = state;
+    this.lastDragTs = null;
+  }
+
+  endDrag(): void {
+    this.drag = null;
+    this.lastDragTs = null;
+    this.cancelPendingDragRaf();
   }
 
   onPointerMove(ev: PointerEvent): void {
     if (!this.drag) return;
-    const ts = this.tsFromClientX(ev.clientX, ev.currentTarget as HTMLElement);
-    if (this.drag.kind === 'in') this.trimChanged.emit({ inTs: ts, outTs: this.outTs() });
-    else if (this.drag.kind === 'out') this.trimChanged.emit({ inTs: this.inTs(), outTs: ts });
-    else this.boundaryMoved.emit({ index: this.drag.index, ts });
+    this.pendingDrag = { clientX: ev.clientX, container: ev.currentTarget as HTMLElement };
+    if (this.dragRafId !== null) return;
+    this.dragRafId = requestAnimationFrame(() => {
+      this.dragRafId = null;
+      const pending = this.pendingDrag;
+      const state = this.drag;
+      this.pendingDrag = null;
+      if (!pending || !state) return;
+      const ts = this.tsFromClientX(pending.clientX, pending.container);
+      if (ts === this.lastDragTs) return;
+      this.lastDragTs = ts;
+      if (state.kind === 'in') this.trimChanged.emit({ inTs: ts, outTs: this.outTs() });
+      else if (state.kind === 'out') this.trimChanged.emit({ inTs: this.inTs(), outTs: ts });
+      else this.boundaryMoved.emit({ index: state.index, ts });
+    });
   }
 
   private tsFromClientX(clientX: number, container: HTMLElement): number {
     return clientXToTimestamp(clientX, container, this.rangeStart(), this.rangeEnd());
   }
 
-  private async loadWaveforms(targets: ReadonlyArray<{ keyTs: number; clipId: number }>, key: string): Promise<void> {
-    const results = await Promise.allSettled(
-      targets.map(async (t) => {
-        const res = await firstValueFrom(this.http.get<WaveformPeaksDto>(`/api/archive/clip/${t.clipId}/waveform`));
-        const bps = Math.max(1, res.buckets_per_sec || 10);
-        return res.peaks.map((peak, idx) => ({ ts: t.keyTs + idx / bps, peak }));
+  private async fetchSingleWaveform(target: { keyTs: number; clipId: number }): Promise<Array<{ ts: number; peak: number }>> {
+    const res = await firstValueFrom(
+      this.http.get<WaveformPeaksDto>(`/api/archive/clip/${target.clipId}/waveform`, {
+        params: { non_blocking: '1' },
       }),
     );
-    if (this.lastWaveKey !== key) return;
+    const bps = Math.max(1, res.buckets_per_sec || 10);
+    return res.peaks.map((peak, idx) => ({ ts: target.keyTs + idx / bps, peak }));
+  }
+
+  private async loadWaveforms(targets: ReadonlyArray<{ keyTs: number; clipId: number }>, key: string): Promise<void> {
+    const runId = ++this.waveRunId;
+    const results: Array<PromiseSettledResult<Array<{ ts: number; peak: number }>>> = [];
+    let nextIdx = 0;
+
+    const worker = async () => {
+      while (nextIdx < targets.length) {
+        if (this.destroyed || this.lastWaveKey !== key || this.waveRunId !== runId) return;
+        const idx = nextIdx++;
+        try {
+          const val = await this.fetchSingleWaveform(targets[idx]);
+          results[idx] = { status: 'fulfilled', value: val };
+        } catch (reason) {
+          results[idx] = { status: 'rejected', reason };
+        }
+      }
+    };
+
+    await Promise.all([worker(), worker()]);
+    if (this.destroyed || this.lastWaveKey !== key || this.waveRunId !== runId) return;
     this.waveSamples.set(flattenWaveformResults(results));
   }
 }

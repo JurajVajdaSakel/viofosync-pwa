@@ -38,23 +38,41 @@ function collectTrkpts(node: unknown, out: Array<Record<string, unknown>>): void
   }
 }
 
+const MAX_GPX_CACHE_ENTRIES = 600;
+const GPX_PARSE_CACHE = new Map<string, { mtimeMs: number; points: GpsPoint[] }>();
+
+function readRawGpxPointsCached(gpxPath: string): GpsPoint[] {
+  const mtimeMs = fs.statSync(gpxPath).mtimeMs;
+  const hit = GPX_PARSE_CACHE.get(gpxPath);
+  if (hit && hit.mtimeMs === mtimeMs) {
+    return hit.points;
+  }
+  const xml = fs.readFileSync(gpxPath, 'utf8');
+  const parsed = gpxParser.parse(xml) as { gpx?: unknown };
+  const trkpts: Array<Record<string, unknown>> = [];
+  collectTrkpts(parsed?.gpx, trkpts);
+  const raw: GpsPoint[] = [];
+  for (const pt of trkpts) {
+    const lat = Number(pt['@_lat']);
+    const lon = Number(pt['@_lon']);
+    const ts = parseIsoSeconds(typeof pt.time === 'string' ? pt.time : undefined);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || ts === null) continue;
+    const speedMps = Number.isFinite(Number(pt.speed)) ? Math.max(0, Number(pt.speed)) : 0;
+    const bearing = Number.isFinite(Number(pt.course)) ? Number(pt.course) : 0;
+    raw.push({ ts, lat, lon, speedMps, bearing });
+  }
+  if (GPX_PARSE_CACHE.size >= MAX_GPX_CACHE_ENTRIES) {
+    const oldestKey = GPX_PARSE_CACHE.keys().next().value;
+    if (oldestKey !== undefined) GPX_PARSE_CACHE.delete(oldestKey);
+  }
+  GPX_PARSE_CACHE.set(gpxPath, { mtimeMs, points: raw });
+  return raw;
+}
+
 export function parseGpxFile(gpxPath: string, filenameUtcWallTs: number | null = null): GpsPoint[] {
   if (!fs.existsSync(gpxPath)) return [];
   try {
-    const xml = fs.readFileSync(gpxPath, 'utf8');
-    const parsed = gpxParser.parse(xml) as { gpx?: unknown };
-    const trkpts: Array<Record<string, unknown>> = [];
-    collectTrkpts(parsed?.gpx, trkpts);
-    const raw: GpsPoint[] = [];
-    for (const pt of trkpts) {
-      const lat = Number(pt['@_lat']);
-      const lon = Number(pt['@_lon']);
-      const ts = parseIsoSeconds(typeof pt.time === 'string' ? pt.time : undefined);
-      if (!Number.isFinite(lat) || !Number.isFinite(lon) || ts === null) continue;
-      const speedMps = Number.isFinite(Number(pt.speed)) ? Math.max(0, Number(pt.speed)) : 0;
-      const bearing = Number.isFinite(Number(pt.course)) ? Number(pt.course) : 0;
-      raw.push({ ts, lat, lon, speedMps, bearing });
-    }
+    const raw = readRawGpxPointsCached(gpxPath);
     return filterSpatialOutliers(rebaseToFilenameClock(raw, filenameUtcWallTs));
   } catch {
     return [];

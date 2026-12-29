@@ -265,10 +265,6 @@ export class DeriveService implements OnModuleInit, OnModuleDestroy {
     ]);
   }
 
-  isBusy(): boolean {
-    return this.limiter.activeCount >= MAX_FFMPEG_CONCURRENCY && this.limiter.queuedCount >= 2;
-  }
-
   private readCachedFilmstrip(clipId: number): { image: string; meta: FilmstripMetaDto } | null {
     const img = this.filmstripImagePath(clipId);
     const metaFile = this.filmstripMetaPath(clipId);
@@ -278,17 +274,20 @@ export class DeriveService implements OnModuleInit, OnModuleDestroy {
     return null;
   }
 
-  async getFilmstripNonBlocking(
-    clipId: number,
-    videoPath: string,
-  ): Promise<{ image: string; meta: FilmstripMetaDto } | null> {
+  getFilmstripNonBlocking(clipId: number): { image: string; meta: FilmstripMetaDto } | null {
     const cached = this.readCachedFilmstrip(clipId);
     if (cached) return cached;
-    if (this.isBusy()) {
-      this.enqueue(clipId, 2);
-      return null;
+    this.enqueue(clipId, 2);
+    return null;
+  }
+
+  getWaveformNonBlocking(clipId: number): WaveformPeaksDto | null {
+    const out = this.waveformPath(clipId);
+    if (fs.existsSync(out)) {
+      return JSON.parse(fs.readFileSync(out, 'utf8')) as WaveformPeaksDto;
     }
-    return this.ensureFilmstrip(clipId, videoPath);
+    this.enqueue(clipId, 2);
+    return null;
   }
 
   async ensureFilmstrip(clipId: number, videoPath: string): Promise<{ image: string; meta: FilmstripMetaDto } | null> {

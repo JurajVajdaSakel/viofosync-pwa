@@ -4,6 +4,7 @@ import type {
   ArchiveJourneyDto,
   JourneyTrackPointDto,
 } from '@viofosync/shared';
+import { sampleEvenly } from './editor-timeline-helpers';
 
 interface TelemetryHudSnapshot {
   speedLabel: string;
@@ -51,15 +52,25 @@ function interpolatePair(a: JourneyTrackPointDto, b: JourneyTrackPointDto, ts: n
   };
 }
 
+function lowerBoundTs(points: readonly JourneyTrackPointDto[], targetTs: number): number {
+  let lo = 0;
+  let hi = points.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (points[mid].ts < targetTs) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 function findPointAtTs(points: readonly JourneyTrackPointDto[], ts: number) {
   if (points.length === 0) return null;
   if (ts <= points[0].ts) return { lat: points[0].lat, lon: points[0].lon, speedMps: points[0].speed_mps };
   const last = points[points.length - 1];
   if (ts >= last.ts) return { lat: last.lat, lon: last.lon, speedMps: last.speed_mps };
-  for (let i = 1; i < points.length; i++) {
-    if (ts <= points[i].ts) return interpolatePair(points[i - 1], points[i], ts);
-  }
-  return { lat: last.lat, lon: last.lon, speedMps: last.speed_mps };
+  const idx = lowerBoundTs(points, ts);
+  if (idx <= 0) return { lat: points[0].lat, lon: points[0].lon, speedMps: points[0].speed_mps };
+  return interpolatePair(points[idx - 1], points[idx], ts);
 }
 
 export function interpolateTelemetryAt(
@@ -74,8 +85,11 @@ export function interpolateTelemetryAt(
   if (!sample) return null;
   const factor = units === 'miles' ? 2.236936 : 3.6;
   const unitLabel = units === 'miles' ? 'mph' : 'km/h';
-  const traceSlice = journey.points.filter((p) => p.ts >= ts - 30 && p.ts <= ts + 30);
-  const tracePoints = traceSlice.length >= 2 ? traceSlice : journey.points.slice(0, 60);
+  const startIdx = lowerBoundTs(journey.points, ts - 30);
+  const endIdx = lowerBoundTs(journey.points, ts + 30.001);
+  const traceSlice = journey.points.slice(startIdx, endIdx);
+  const rawTrace = traceSlice.length >= 2 ? traceSlice : journey.points;
+  const tracePoints = sampleEvenly(rawTrace, 40);
   return {
     speedLabel: `${Math.round(sample.speedMps * factor)} ${unitLabel}`,
     coordsLabel: `${sample.lat.toFixed(5)}, ${sample.lon.toFixed(5)}`,
@@ -89,25 +103,31 @@ export function resolveCaptureAtTimestamp(
   ts: number,
 ): CaptureLookupResult | null {
   if (captures.length === 0) return null;
-  for (let i = 0; i < captures.length; i++) {
-    const cap = captures[i];
-    const endTs = cap.key_ts + cap.duration_s;
-    const nextStart = captures[i + 1]?.key_ts;
-    const withinUpper = nextStart !== undefined && nextStart <= endTs ? ts < nextStart : ts <= endTs;
-    if (ts >= cap.key_ts && withinUpper) {
-      return {
-        capture: cap,
-        offsetS: Math.max(0, ts - cap.key_ts),
-        nextCapture: captures[i + 1] ?? null,
-      };
-    }
+  if (ts < captures[0].key_ts) {
+    return { capture: captures[0], offsetS: 0, nextCapture: captures[1] ?? null };
   }
-  const fallbackIdx = ts < captures[0].key_ts ? 0 : captures.length - 1;
-  const fallback = captures[fallbackIdx];
+  let lo = 0;
+  let hi = captures.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (captures[mid].key_ts <= ts) lo = mid;
+    else hi = mid - 1;
+  }
+  const cap = captures[lo];
+  const endTs = cap.key_ts + cap.duration_s;
+  const nextStart = captures[lo + 1]?.key_ts;
+  const withinUpper = nextStart !== undefined && nextStart <= endTs ? ts < nextStart : ts <= endTs;
+  if (withinUpper) {
+    return {
+      capture: cap,
+      offsetS: Math.max(0, ts - cap.key_ts),
+      nextCapture: captures[lo + 1] ?? null,
+    };
+  }
   return {
-    capture: fallback,
-    offsetS: Math.max(0, Math.min(fallback.duration_s, ts - fallback.key_ts)),
-    nextCapture: captures[fallbackIdx + 1] ?? null,
+    capture: cap,
+    offsetS: Math.max(0, Math.min(cap.duration_s, ts - cap.key_ts)),
+    nextCapture: captures[lo + 1] ?? null,
   };
 }
 

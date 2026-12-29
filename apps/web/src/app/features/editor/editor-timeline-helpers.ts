@@ -74,15 +74,28 @@ export function pctOf(ts: number, startTs: number, endTs: number): number {
   return Math.max(0, Math.min(100, ((ts - startTs) / span) * 100));
 }
 
+export function sampleEvenly<T>(items: readonly T[], maxCount: number): T[] {
+  if (maxCount <= 0 || items.length === 0) return [];
+  if (items.length <= maxCount) return [...items];
+  if (maxCount === 1) return [items[0]];
+  const out: T[] = [];
+  const lastIdx = items.length - 1;
+  for (let i = 0; i < maxCount; i++) {
+    out.push(items[Math.round((i * lastIdx) / (maxCount - 1))]);
+  }
+  return out;
+}
+
 export function buildFilmstripTracks(
   captures: readonly ArchiveCaptureGroupDto[],
   rangeStart: number,
   rangeEnd: number,
-  maxTilesPerTrack = 30,
+  maxTilesPerTrack = 16,
 ): TimelineTrackRow[] {
-  const overlapping = captures
-    .filter((c) => c.key_ts + c.duration_s >= rangeStart && c.key_ts <= rangeEnd)
-    .slice(0, maxTilesPerTrack);
+  const overlapping = sampleEvenly(
+    captures.filter((c) => c.key_ts + c.duration_s >= rangeStart && c.key_ts <= rangeEnd),
+    maxTilesPerTrack,
+  );
   const channels = new Set<CameraChannel>();
   for (const c of overlapping) {
     for (const ch of c.channels) channels.add(ch);
@@ -111,11 +124,12 @@ export function buildSpeedCurvePoints(
   rangeStart: number,
   rangeEnd: number,
 ): string {
-  const pts = journeys
+  const rawPts = journeys
     .flatMap((j) => j.points)
     .filter((p) => p.ts >= rangeStart - 30 && p.ts <= rangeEnd + 30)
     .sort((a, b) => a.ts - b.ts);
-  if (pts.length < 2) return '';
+  if (rawPts.length < 2) return '';
+  const pts = sampleEvenly(rawPts, 250);
   const maxSpd = Math.max(15, ...pts.map((p) => p.speed_mps));
   return pts
     .map((p) => {
@@ -139,11 +153,10 @@ export function collectOverlappingWaveTargets(
   captures: readonly ArchiveCaptureGroupDto[],
   start: number,
   end: number,
-  limit = 12,
+  limit = 8,
 ): Array<{ keyTs: number; clipId: number }> {
-  return captures
-    .filter((c) => c.key_ts + c.duration_s >= start && c.key_ts <= end)
-    .slice(0, limit)
+  const overlapping = captures.filter((c) => c.key_ts + c.duration_s >= start && c.key_ts <= end);
+  return sampleEvenly(overlapping, limit)
     .map((c) => ({
       keyTs: c.key_ts,
       clipId: c.slots.front?.id ?? Object.values(c.slots)[0]?.id ?? null,

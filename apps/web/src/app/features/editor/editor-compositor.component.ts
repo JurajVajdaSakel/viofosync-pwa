@@ -21,8 +21,8 @@ import {
   type TimelineSegment,
 } from '@viofosync/shared';
 import { JourneyMapComponent } from '../archive/journey-map.component';
-import { COLLAGE_GRID_CLASSES } from '../player/collage-snapshot';
-import { MultiCamSyncController, resolveVideoSrc } from '../player/multicam-sync';
+import { COLLAGE_GRID_CLASSES, restoreVideosAfterTierSwitch } from '../player/collage-snapshot';
+import { MultiCamSyncController, releaseVideoElements, resolveVideoSrc } from '../player/multicam-sync';
 import { EditorBlurOverlayComponent } from './editor-blur-overlay.component';
 import { EditorHudOverlayComponent } from './editor-hud-overlay.component';
 import { compositorCellClass, orderSlotsForSegment } from './editor-timeline-helpers';
@@ -38,7 +38,7 @@ import { compositorCellClass, orderSlotsForSegment } from './editor-timeline-hel
           @for (slot of orderedSlots(); track slot.channel; let i = $index) {
             <div
               data-blur-stage
-              class="relative overflow-hidden bg-black min-h-[140px]"
+              class="overflow-hidden bg-black min-h-[140px]"
               [class]="cellClass(i)"
               [style.width.%]="isPipInset(i) ? pipScalePct() : null"
               [style.opacity]="isPipInset(i) ? pipOpacity() : 1"
@@ -49,7 +49,7 @@ import { compositorCellClass, orderSlotsForSegment } from './editor-timeline-hel
                 [src]="videoSrc(slot)"
                 [muted]="isSlotMuted(slot.channel)"
                 playsinline
-                preload="auto"
+                preload="metadata"
                 class="w-full h-full object-contain"
                 (timeupdate)="onVideoTime($event, slot.channel)"
                 (ended)="slot.channel === masterChannel() ? ended.emit() : null"
@@ -104,6 +104,8 @@ export class EditorCompositorComponent implements OnDestroy {
   @ViewChildren('videoEl') videoEls?: QueryList<ElementRef<HTMLVideoElement>>;
 
   private lastAttachSig = '';
+  private lastCaptureKey: number | null = null;
+  private lastTimeEmitMs = 0;
 
   readonly orderedSlots = computed<ArchiveClipSlotDto[]>(() =>
     orderSlotsForSegment(this.capture(), this.activeSegment()),
@@ -119,7 +121,14 @@ export class EditorCompositorComponent implements OnDestroy {
       const key = cap?.key_ts ?? null;
       const sig = `${key ?? 'none'}:${this.masterChannel()}`;
       if (sig !== this.lastAttachSig) {
+        const keyChanged = key !== this.lastCaptureKey;
         this.lastAttachSig = sig;
+        this.lastCaptureKey = key;
+        if (keyChanged) {
+          this.lastTimeEmitMs = 0;
+          this.sync.detach();
+          releaseVideoElements(this.getVideos());
+        }
         setTimeout(() => this.attachAndSeek(), 0);
       }
     });
@@ -135,9 +144,15 @@ export class EditorCompositorComponent implements OnDestroy {
 
   ngOnDestroy(): void {
     this.sync.detach();
+    releaseVideoElements(this.getVideos());
+  }
+
+  private getVideos(): HTMLVideoElement[] {
+    return this.videoEls?.toArray().map((r) => r.nativeElement) ?? [];
   }
 
   seekToOffset(offsetS: number): void {
+    this.lastTimeEmitMs = 0;
     this.sync.seekAll(Math.max(0, offsetS));
   }
 
@@ -167,6 +182,9 @@ export class EditorCompositorComponent implements OnDestroy {
 
   onVideoTime(ev: Event, ch: CameraChannel): void {
     if (ch !== this.masterChannel()) return;
+    const now = performance.now();
+    if (now - this.lastTimeEmitMs < 100) return;
+    this.lastTimeEmitMs = now;
     const cap = this.capture();
     if (!cap) return;
     const v = ev.target as HTMLVideoElement;
@@ -174,16 +192,20 @@ export class EditorCompositorComponent implements OnDestroy {
   }
 
   private attachAndSeek(): void {
-    const els = this.videoEls?.toArray() ?? [];
-    const handles = els
-      .map((r) => {
-        const ch = r.nativeElement.getAttribute('data-channel') as CameraChannel | null;
-        return ch ? { channel: ch, video: r.nativeElement } : null;
+    const videos = this.getVideos();
+    const handles = videos
+      .map((video) => {
+        const ch = video.getAttribute('data-channel') as CameraChannel | null;
+        return ch ? { channel: ch, video } : null;
       })
       .filter((h): h is NonNullable<typeof h> => Boolean(h));
     this.sync.attach(handles, this.masterChannel());
     const cap = this.capture();
-    if (cap) this.sync.seekAll(Math.max(0, this.playheadTs() - cap.key_ts));
-    if (this.playing()) void this.sync.playAll();
+    const targetOffset = cap ? Math.max(0, this.playheadTs() - cap.key_ts) : 0;
+    const shouldPlay = this.playing();
+    restoreVideosAfterTierSwitch(videos, () => {
+      if (cap) this.sync.seekAll(targetOffset);
+      if (shouldPlay) void this.sync.playAll();
+    });
   }
 }

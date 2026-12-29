@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   HostListener,
+  OnDestroy,
   OnInit,
   ViewChild,
   computed,
@@ -66,7 +67,12 @@ import { EditorTimelineComponent } from './editor-timeline.component';
     >
       <!-- Top Workspace: Compositor Stage + Full-Height Tabbed Inspector -->
       <div class="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-        <div class="flex-1 min-w-0 min-h-[240px] p-2">
+        <div class="relative flex-1 min-w-0 min-h-[240px] p-2">
+          @if (loadingDay()) {
+            <div class="pointer-events-none absolute top-4 right-4 z-30 rounded-md bg-slate-900/85 px-2.5 py-1 text-[11px] font-medium text-sky-300 border border-sky-500/40 shadow">
+              Loading day…
+            </div>
+          }
           <vs-editor-compositor
             [capture]="activeLookup()?.capture ?? null"
             [activeSegment]="activeSegment()"
@@ -165,7 +171,7 @@ import { EditorTimelineComponent } from './editor-timeline.component';
     </vs-dialog>
   `,
 })
-export class EditorComponent implements OnInit {
+export class EditorComponent implements OnInit, OnDestroy {
   private readonly api = inject(EditorApiService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -180,6 +186,7 @@ export class EditorComponent implements OnInit {
   readonly projectId = signal<number | null>(null);
   readonly title = signal('Untitled Edit');
   readonly saving = signal(false);
+  readonly loadingDay = signal(false);
   readonly playing = signal(false);
   readonly zoom = signal(1);
   readonly helpOpen = signal(false);
@@ -196,6 +203,9 @@ export class EditorComponent implements OnInit {
   draggingDivider = false;
   private dragStartY = 0;
   private dragStartH = 240;
+  private dividerRafId: number | null = null;
+  private pendingDividerY = 0;
+  private dayLoadSeq = 0;
 
   readonly captures = computed(() => this.dayDetail()?.captures ?? []);
   readonly allAnomalies = computed(() => this.captures().flatMap((c) => c.anomalies));
@@ -218,6 +228,13 @@ export class EditorComponent implements OnInit {
     else if (target.mode === 'day') await this.selectDay(target.day, target.focusTs);
   }
 
+  ngOnDestroy(): void {
+    if (this.dividerRafId !== null) {
+      cancelAnimationFrame(this.dividerRafId);
+      this.dividerRafId = null;
+    }
+  }
+
   startDividerDrag(ev: PointerEvent): void {
     ev.preventDefault();
     this.draggingDivider = true;
@@ -227,8 +244,14 @@ export class EditorComponent implements OnInit {
 
   onDividerMove(ev: PointerEvent): void {
     if (!this.draggingDivider) return;
-    const delta = this.dragStartY - ev.clientY;
-    this.timelineHeightPx.set(Math.max(170, Math.min(420, this.dragStartH + delta)));
+    this.pendingDividerY = ev.clientY;
+    if (this.dividerRafId !== null) return;
+    this.dividerRafId = requestAnimationFrame(() => {
+      this.dividerRafId = null;
+      if (!this.draggingDivider) return;
+      const delta = this.dragStartY - this.pendingDividerY;
+      this.timelineHeightPx.set(Math.max(170, Math.min(420, this.dragStartH + delta)));
+    });
   }
 
   @HostListener('window:keydown', ['$event'])
@@ -252,21 +275,28 @@ export class EditorComponent implements OnInit {
   }
 
   async selectDay(day: string, focusTs?: number): Promise<void> {
+    const seq = ++this.dayLoadSeq;
     this.selectedDay.set(day);
-    const detail = await this.api.loadDay(day);
-    this.dayDetail.set(detail);
-    if (detail.captures.length === 0) return;
-    const win = computeDayWindow(detail, focusTs);
-    const range = resolveInitialProjectRange(win, focusTs);
-    this.rangeStart.set(win.start);
-    this.rangeEnd.set(win.end);
-    this.inTs.set(range.inTs);
-    this.outTs.set(range.outTs);
-    this.playheadTs.set(range.playheadTs);
-    const chs = this.availableChannels();
-    this.project.set(createDefaultProjectAst(range.inTs, range.outTs, chs[0] ?? 'front', chs[1] ?? null));
-    this.projectId.set(null);
-    this.title.set(`Edit ${day}`);
+    this.loadingDay.set(true);
+    try {
+      const detail = await this.api.loadDay(day);
+      if (seq !== this.dayLoadSeq) return;
+      this.dayDetail.set(detail);
+      if (detail.captures.length === 0) return;
+      const win = computeDayWindow(detail, focusTs);
+      const range = resolveInitialProjectRange(win, focusTs);
+      this.rangeStart.set(win.start);
+      this.rangeEnd.set(win.end);
+      this.inTs.set(range.inTs);
+      this.outTs.set(range.outTs);
+      this.playheadTs.set(range.playheadTs);
+      const chs = this.availableChannels();
+      this.project.set(createDefaultProjectAst(range.inTs, range.outTs, chs[0] ?? 'front', chs[1] ?? null));
+      this.projectId.set(null);
+      this.title.set(`Edit ${day}`);
+    } finally {
+      if (seq === this.dayLoadSeq) this.loadingDay.set(false);
+    }
   }
 
   async loadProject(id: number): Promise<void> {
