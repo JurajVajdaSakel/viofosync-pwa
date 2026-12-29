@@ -17,6 +17,7 @@ import {
   type CameraChannel,
   type ClipAnomalyDto,
 } from '@viofosync/shared';
+import { CamerasService } from '../cameras/cameras.service.js';
 import { purgeClipArtifactsAndRows } from '../common/clip-cleanup.js';
 import { SettingsService } from '../config/settings.service.js';
 import { DbService } from '../db/db.service.js';
@@ -127,6 +128,7 @@ export class ArchiveService implements OnModuleInit {
     @Inject(HubService) private readonly hub: HubService,
     @Inject(DeriveService) private readonly derive: DeriveService,
     @Inject(GeocodeService) private readonly geocode: GeocodeService,
+    @Inject(CamerasService) private readonly cameras: CamerasService,
   ) {}
 
   onModuleInit(): void {
@@ -171,7 +173,14 @@ export class ArchiveService implements OnModuleInit {
     return recovered;
   }
 
-  private indexFile(full: string, root: string, dir: string, nowSec: number, upsert: { run: (...args: unknown[]) => unknown }): string | null {
+  private indexFile(
+    full: string,
+    root: string,
+    dir: string,
+    nowSec: number,
+    defaultCameraId: number | null,
+    upsert: { run: (...args: unknown[]) => unknown },
+  ): string | null {
     const parsed = parseViofoFilename(path.basename(full));
     if (!parsed) return null;
     let sizeBytes = 0;
@@ -185,7 +194,7 @@ export class ArchiveService implements OnModuleInit {
     const hasGpx = fs.existsSync(`${full}.gpx`) ? 1 : 0;
     const eventType = isRo ? 'ro' : parsed.eventType === 'parking' ? 'parking' : 'normal';
     const eventKind = isRo ? 'ro' : parsed.eventType;
-    upsert.run(full, parsed.basename, relDir === '' ? null : relDir, parsed.timestamp, parsed.camera, parsed.sequence, eventType, eventKind, sizeBytes, hasGpx, nowSec);
+    upsert.run(full, parsed.basename, relDir === '' ? null : relDir, parsed.timestamp, parsed.camera, parsed.sequence, eventType, eventKind, sizeBytes, hasGpx, nowSec, defaultCameraId);
     return full;
   }
 
@@ -223,15 +232,17 @@ export class ArchiveService implements OnModuleInit {
 
     const seenPaths: string[] = [];
     const nowSec = Math.floor(Date.now() / 1000);
+    const defaultCameraId = this.cameras.getDefaultId();
     const upsert = this.db.sqlite.prepare(
       `INSERT INTO clip_index (
         path, basename, group_name, timestamp, camera, sequence,
-        event_type, event_kind, size_bytes, has_gpx, scanned_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        event_type, event_kind, size_bytes, has_gpx, scanned_at, camera_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(path) DO UPDATE SET
         size_bytes = excluded.size_bytes,
         has_gpx = excluded.has_gpx,
-        scanned_at = excluded.scanned_at`,
+        scanned_at = excluded.scanned_at,
+        camera_id = COALESCE(clip_index.camera_id, excluded.camera_id)`,
     );
 
     const walk = (dir: string) => {
@@ -247,7 +258,7 @@ export class ArchiveService implements OnModuleInit {
           continue;
         }
         if (!e.isFile() || !e.name.toLowerCase().endsWith('.mp4')) continue;
-        const indexed = this.indexFile(path.join(dir, e.name), root, dir, nowSec, upsert);
+        const indexed = this.indexFile(path.join(dir, e.name), root, dir, nowSec, defaultCameraId, upsert);
         if (indexed) seenPaths.push(indexed);
       }
     };
@@ -472,8 +483,12 @@ export class ArchiveService implements OnModuleInit {
     });
   }
 
-  getDayDetail(day: string, filters?: { driving?: boolean; parking?: boolean; ro?: boolean }): ArchiveDayDetailDto {
+  getDayDetail(
+    day: string,
+    filters?: { driving?: boolean; parking?: boolean; ro?: boolean; cameraId?: number },
+  ): ArchiveDayDetailDto {
     const rawRows = this.getAllDayRows(day).filter((r) => {
+      if (filters?.cameraId && r.camera_id !== filters.cameraId) return false;
       const k = eventKindOf(r);
       if (k === 'ro') return filters?.ro !== false;
       if (k === 'parking') return filters?.parking !== false;

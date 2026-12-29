@@ -10,3 +10,4 @@ export * from './multicam.js';
 export * from './novatek.js';
 export * from './pairing.js';
 export * from './settings.js';
+export * from './vehicles.js';

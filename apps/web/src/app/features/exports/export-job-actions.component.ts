@@ -26,6 +26,7 @@ import { ButtonModule } from 'primeng/button';
             (onClick)="togglePreview.emit()"
           />
         }
+        <p-button icon="pi pi-share-alt" size="small" severity="secondary" ariaLabel="Share" (onClick)="share.emit()" />
         <a
           [href]="'/api/exports/' + jobId() + '/file'"
           class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--vs-accent)] text-white text-xs"
@@ -48,5 +49,6 @@ export class ExportJobActionsComponent {
   readonly resume = output<void>();
   readonly cancel = output<void>();
   readonly togglePreview = output<void>();
+  readonly share = output<void>();
   readonly remove = output<void>();
 }

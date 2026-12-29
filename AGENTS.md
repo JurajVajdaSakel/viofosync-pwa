@@ -2,7 +2,7 @@
 
 Welcome to **ViofoSync**, a self-hosted web app for syncing, browsing, mapping, editing, and exporting multi-channel Viofo dashcam recordings over Wi-Fi.
 
-Currently stabilizing **v2 (Python FastAPI + vanilla JS)** in **Phase 0**, with full-stack TypeScript **v3 (Angular 22 PWA + PrimeNG 22 + Tailwind v4 + NestJS 12/Fastify + Drizzle/better-sqlite3)** planned in [docs/ARCHITECTURE_V3.md](docs/ARCHITECTURE_V3.md) and Synology NAS migration in [docs/SYNOLOGY_UPGRADE.md](docs/SYNOLOGY_UPGRADE.md).
+Currently on **v3 (100% Node.js / TypeScript monorepo: Angular 22 PWA + PrimeNG 22 + Tailwind v4 + NestJS 12/Fastify + Drizzle/better-sqlite3)**; architecture in [docs/ARCHITECTURE_V3.md](docs/ARCHITECTURE_V3.md) and Synology NAS upgrade guide in [docs/SYNOLOGY_UPGRADE.md](docs/SYNOLOGY_UPGRADE.md).
 
 ## Antigravity Workspace Plugin (`.agents/plugins/viofosync/`)
 
@@ -10,7 +10,7 @@ All project customizations are packaged as a single Git-tracked plugin:
 
 - **Always-On Rules**: `.agents/plugins/viofosync/rules/AGENTS.md` — Novatek hardware safety, Synology NAS / Docker compatibility, Angular 22 PWA + PrimeNG 22 + Tailwind v4 standards, NestJS 12 + Fastify + FFmpeg media invariants, and phase-gate discipline.
 - **MCP Servers**: `.agents/plugins/viofosync/mcp_config.json` — `viofosync_angular-cli` and `viofosync_fallow` (both secret-free).
-- **Deterministic Lifecycle Hooks**: `.agents/plugins/viofosync/hooks.json` — guards `.env`/`.dev.vars`, blocks `bypassSecurityTrust*`, blocks external CDN tags in HTML, guards `DESTRUCTIVE_CMDS` in `viofosync_lib/_control.py`, gates `docker push` / force-push / destructive Novatek HTTP calls, and runs `scripts/verify-agentic-invariants.mjs` on turn stop.
+- **Deterministic Lifecycle Hooks**: `.agents/plugins/viofosync/hooks.json` — guards `.env`/`.dev.vars`, blocks `bypassSecurityTrust*`, blocks external CDN tags in HTML, guards all 9 `DESTRUCTIVE_CMDS` in `packages/shared/src/novatek.ts`, gates `docker push` / force-push / destructive Novatek HTTP calls, and runs `scripts/verify-agentic-invariants.mjs` on turn stop.
 - **Domain Skills** (`.agents/plugins/viofosync/skills/`):
   - `viofo-novatek-protocol` — Novatek netapp HTTP commands, MP4 `moov`/`GPS ` binary parsing, `RangeReader` triage, deceleration anomalies, RTSP viewfinder, and failover coordinator.
   - `multicam-video-ffmpeg` — 3-channel sync engine, 540p scrub proxies, collage layouts, single-pass `jellyfin-ffmpeg7` hardware exports, size targets, GIF/WebP, 3CH snapshots, and evidence ZIPs.
@@ -32,14 +32,7 @@ All project customizations are packaged as a single Git-tracked plugin:
 
 ## Mandatory Verification Commands
 
-### Phase 0 (Current Python v2 + JS)
-```bash
-node scripts/verify-agentic-invariants.mjs
-.venv/bin/python -m ruff check .
-.venv/bin/python -m pytest -q
-```
-
-### Target v3 (TypeScript Monorepo — Phases 1–5)
+### v3 TypeScript Monorepo
 ```bash
 node scripts/verify-agentic-invariants.mjs
 fallow audit --base origin/main --format json --quiet

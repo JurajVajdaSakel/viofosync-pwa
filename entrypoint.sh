@@ -4,8 +4,7 @@ set -e
 mkdir -p /config /recordings
 /setuid.sh
 
-# `gosu dashcam` (user form, NOT `dashcam:dashcam`): the user form calls
-# initgroups() so the supplementary groups from /etc/group — including the GPU
-# render group added in setuid.sh — are applied. The explicit `user:group` form
-# would replace them with just that one group, dropping render-node access.
-exec gosu dashcam python3 -m web.launcher
+# `gosu dashcam` (user form, NOT `dashcam:dashcam`): calls initgroups() so
+# supplementary groups from /etc/group — including the GPU render group (e.g.
+# Synology GID 937) added by setuid.sh — remain applied.
+exec gosu dashcam node /app/apps/api/dist/main.js

@@ -14,23 +14,25 @@
 .aider*
 
 # --- Agent / dev tooling state ---
+.agents
 .claude
 .cursorrules
+.fallow
 .planning
 
 # --- Git worktrees ---
 .worktrees
 worktrees
 
-# --- Python virtualenvs and caches (any depth) ---
-.venv
-venv
-**/__pycache__
-**/*.py[cod]
-**/*$py.class
-.pytest_cache
-.ruff_cache
-.mypy_cache
+# --- JS / TS build caches ---
+node_modules
+**/node_modules
+dist
+**/dist
+.angular
+**/.angular
+coverage
+*.tsbuildinfo
 
 # --- Local dev ---
 local-config
@@ -45,12 +47,10 @@ viofosync.env
 config.json
 settings-audit.log
 
-# --- Tests / docs / dev-only tooling ---
-# The runtime image doesn't need any of these.
-tests
+# --- Tests / docs ---
+packages/*/test
+apps/*/test
 docs
-pyproject.toml
-requirements-dev.txt
 
 # --- Logs and scratch (any depth) ---
 **/*.log

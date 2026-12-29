@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const REQUIRED_DESTRUCTIVE_CMDS = ['3010', '3011', '3013', '9317'];
+const REQUIRED_DESTRUCTIVE_CMDS = ['3010', '3011', '3013', '3018', '3023', '4003', '8230', '9316', '9317'];
 
 function readStdin() {
   try {
@@ -111,8 +111,8 @@ if (toolName === 'write_file' || toolName === 'edit_file') {
     process.exit(0);
   }
 
-  // 5. Protect DESTRUCTIVE_CMDS denylist in viofosync_lib/_control.py and packages/shared/src/novatek.ts
-  if (/(^|\/)(viofosync_lib\/_control\.py|packages\/shared\/src\/novatek\.ts)$/.test(normalized)) {
+  // 5. Protect DESTRUCTIVE_CMDS denylist in packages/shared/src/novatek.ts
+  if (/(^|\/)packages\/shared\/src\/novatek\.ts$/.test(normalized)) {
     const checksDestructiveBlock =
       typeof args.Content === 'string' ||
       /DESTRUCTIVE_CMDS/.test(String(args.Target || '')) ||

@@ -23,6 +23,7 @@ import {
   type ClipAnomalyDto,
   type CollageLayoutId,
 } from '@viofosync/shared';
+import { bindCaptureMediaSession } from '../../core/pwa-media';
 import { JourneyMapComponent } from '../archive/journey-map.component';
 import { CollageCellOverlayComponent } from './collage-cell-overlay.component';
 import {
@@ -166,6 +167,7 @@ export class CollagePlayerComponent implements OnDestroy {
 
   private lastCaptureKey: number | null = null;
   private lastTier: 'proxy' | 'original' = 'original';
+  private disposeMediaSession: (() => void) | null = null;
 
   readonly visibleSlots = computed(() => sortSlotsWithOverride(this.capture(), this.mainOverride()));
 
@@ -199,6 +201,16 @@ export class CollagePlayerComponent implements OnDestroy {
         this.currentTime.set(0);
         this.playing.set(false);
         this.sync.clearStandby();
+        this.disposeMediaSession?.();
+        this.disposeMediaSession = bindCaptureMediaSession(key, this.day(), this.primaryClipId(), {
+          onPlay: () => void this.togglePlay(),
+          onPause: () => {
+            this.sync.pauseAll();
+            this.playing.set(false);
+          },
+          onSeekOffset: (d) => this.seekToRelative(Math.max(0, this.currentTime() + d)),
+          onNext: () => this.endedNext.emit(),
+        });
         setTimeout(() => this.attachHandles(), 0);
         return;
       }
@@ -210,6 +222,7 @@ export class CollagePlayerComponent implements OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.disposeMediaSession?.();
     this.sync.detach();
     this.sync.clearStandby();
   }

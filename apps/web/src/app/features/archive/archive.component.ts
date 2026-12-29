@@ -6,6 +6,7 @@ import type {
   ArchiveDayCardDto,
   ArchiveDayDetailDto,
   ArchiveJourneyDto,
+  CameraVehicleDto,
 } from '@viofosync/shared';
 import { CollagePlayerComponent } from '../player/collage-player.component';
 import { ArchiveCaptureListComponent } from './archive-capture-list.component';
@@ -41,7 +42,10 @@ import { JourneyMapComponent } from './journey-map.component';
             [showDriving]="showDriving()"
             [showParking]="showParking()"
             [showRo]="showRo()"
+            [vehicles]="vehicles()"
+            [selectedVehicleId]="selectedVehicleId()"
             (daySelected)="selectDay($event)"
+            (vehicleSelected)="selectVehicle($event)"
             (toggleDriving)="toggleFilter('driving')"
             (toggleParking)="toggleFilter('parking')"
             (toggleRo)="toggleFilter('ro')"
@@ -103,6 +107,8 @@ export class ArchiveComponent implements OnInit {
   readonly showParking = signal(true);
   readonly showRo = signal(true);
   readonly scanning = signal(false);
+  readonly vehicles = signal<CameraVehicleDto[]>([]);
+  readonly selectedVehicleId = signal<number | null>(null);
 
   readonly captures = computed(() => this.dayDetail()?.captures ?? []);
   readonly activeCapture = computed<ArchiveCaptureGroupDto | null>(() => {
@@ -120,18 +126,35 @@ export class ArchiveComponent implements OnInit {
   readonly allDayAnomalies = computed(() => this.captures().flatMap((c) => c.anomalies));
 
   async ngOnInit(): Promise<void> {
+    try {
+      const res = await firstValueFrom(this.http.get<{ cameras: CameraVehicleDto[] }>('/api/cameras'));
+      this.vehicles.set(res.cameras);
+    } catch {
+      this.vehicles.set([]);
+    }
     await this.loadDays();
+  }
+
+  async selectVehicle(cameraId: number | null): Promise<void> {
+    this.selectedVehicleId.set(cameraId);
+    this.selectedDay.set(null);
+    await this.loadDays();
+  }
+
+  private archiveFilterParams(): Record<string, string> {
+    const params: Record<string, string> = {
+      driving: String(this.showDriving()),
+      parking: String(this.showParking()),
+      ro: String(this.showRo()),
+    };
+    const cid = this.selectedVehicleId();
+    if (cid) params['camera_id'] = String(cid);
+    return params;
   }
 
   async loadDays(): Promise<void> {
     const res = await firstValueFrom(
-      this.http.get<{ days: ArchiveDayCardDto[] }>('/api/archive/days', {
-        params: {
-          driving: String(this.showDriving()),
-          parking: String(this.showParking()),
-          ro: String(this.showRo()),
-        },
-      }),
+      this.http.get<{ days: ArchiveDayCardDto[] }>('/api/archive/days', { params: this.archiveFilterParams() }),
     );
     this.days.set(res.days);
     if (!this.selectedDay() && res.days.length > 0) {
@@ -150,11 +173,7 @@ export class ArchiveComponent implements OnInit {
     this.selectedDay.set(day);
     const detail = await firstValueFrom(
       this.http.get<ArchiveDayDetailDto>(`/api/archive/day/${encodeURIComponent(day)}`, {
-        params: {
-          driving: String(this.showDriving()),
-          parking: String(this.showParking()),
-          ro: String(this.showRo()),
-        },
+        params: this.archiveFilterParams(),
       }),
     );
     this.dayDetail.set(detail);

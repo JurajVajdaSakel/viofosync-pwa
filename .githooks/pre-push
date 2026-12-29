@@ -1,38 +1,22 @@
 #!/usr/bin/env bash
-# Pre-push gate. Mirrors .github/workflows/ci.yml so a CI failure
-# can't get past the local push. Bypass once with `--no-verify`.
-#
+# Pre-push gate for ViofoSync v3 (100% Node.js / TypeScript monorepo).
 # Activated repo-wide via `git config core.hooksPath .githooks`.
 
 set -euo pipefail
 
-# Use the project venv if it exists; otherwise the system python.
-# Prefer .venv: it is where a checkout's development dependencies live.
-if [[ -x ".venv/bin/python" ]]; then
-    PY=".venv/bin/python"
-else
-    PY="$(command -v python3 || command -v python)"
-fi
+echo "pre-push: agentic invariants"
+node scripts/verify-agentic-invariants.mjs
 
-if [[ -z "${PY:-}" ]]; then
-    echo "pre-push: no python interpreter found." >&2
-    exit 1
-fi
+echo "pre-push: typecheck"
+pnpm typecheck
 
-echo "pre-push: ruff ($PY)"
-"$PY" -m ruff check .
+echo "pre-push: lint (invariants + fallow)"
+pnpm lint
 
-echo "pre-push: pytest ($PY)"
-"$PY" -m pytest -q
+echo "pre-push: test"
+pnpm test
 
-if command -v node >/dev/null 2>&1 && [[ -f "scripts/verify-agentic-invariants.mjs" ]]; then
-    echo "pre-push: agentic invariants"
-    node scripts/verify-agentic-invariants.mjs
-fi
-
-if command -v fallow >/dev/null 2>&1 && [[ -f ".fallowrc.jsonc" ]]; then
-    echo "pre-push: fallow dead-code"
-    fallow dead-code --quiet
-fi
+echo "pre-push: build"
+pnpm build
 
 echo "pre-push: all checks passed."

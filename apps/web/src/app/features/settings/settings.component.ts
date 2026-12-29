@@ -36,6 +36,30 @@ import { AuthStore } from '../../core/auth.store';
 import { formatBytes } from '../../core/format';
 import { buildMapStyle, circlePolygonGeoJson, type GeoJsonFeatureCollection } from '../../core/map-style';
 import { ThemeService } from '../../core/theme.service';
+import { SettingsAlertsComponent } from './settings-alerts.component';
+
+function httpErrorMessage(err: unknown, fallback: string): string {
+  return (err as { error?: { message?: string } })?.error?.message ?? fallback;
+}
+
+function cloneLocations(raw: unknown): LocationPlace[] {
+  return ((raw as LocationPlace[] | undefined) ?? []).map((l) => ({ ...l }));
+}
+
+function syncLocationMapLayer(map: MapLibreMap, locs: LocationPlace[]): void {
+  const fc: GeoJsonFeatureCollection = {
+    type: 'FeatureCollection',
+    features: locs.map((l) => circlePolygonGeoJson(l.lat, l.lon, l.radius_m)),
+  };
+  const src = map.getSource('locs') as GeoJSONSource | undefined;
+  if (src) src.setData(fc);
+  else {
+    map.addSource('locs', { type: 'geojson', data: fc });
+    map.addLayer({ id: 'locs-fill', type: 'fill', source: 'locs', paint: { 'fill-color': '#22c55e', 'fill-opacity': 0.25 } });
+    map.addLayer({ id: 'locs-line', type: 'line', source: 'locs', paint: { 'line-color': '#22c55e', 'line-width': 2 } });
+  }
+  if (locs.length > 0) map.flyTo({ center: [locs[0].lon, locs[0].lat], zoom: 13 });
+}
 
 @Component({
   selector: 'vs-settings',
@@ -51,6 +75,7 @@ import { ThemeService } from '../../core/theme.service';
     TagModule,
     ToggleSwitchModule,
     MessageModule,
+    SettingsAlertsComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -228,6 +253,8 @@ import { ThemeService } from '../../core/theme.service';
                   <span class="text-xs text-[var(--vs-muted)]">{{ mqttTestMsg() }}</span>
                 }
               </div>
+
+              <vs-settings-alerts [(webhookUrl)]="form['WEBHOOK_URL']" />
             </div>
           </p-tabpanel>
 
@@ -317,7 +344,7 @@ export class SettingsComponent implements OnInit, AfterViewInit, OnDestroy {
       firstValueFrom(this.http.get<MqttStatusDto>('/api/mqtt/status')),
     ]);
     this.form = { ...settings.editable };
-    this.locations.set(((settings.editable['LOCATIONS'] as LocationPlace[]) ?? []).map((l) => ({ ...l })));
+    this.locations.set(cloneLocations(settings.editable['LOCATIONS']));
     this.storage.set(storage);
     this.mqttStatus.set(mqtt);
     await this.loadScopePreview();
@@ -345,20 +372,8 @@ export class SettingsComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private renderLocations(): void {
-    if (!this.map || !this.map.isStyleLoaded()) return;
-    const locs = this.locations();
-    const fc: GeoJsonFeatureCollection = {
-      type: 'FeatureCollection',
-      features: locs.map((l) => circlePolygonGeoJson(l.lat, l.lon, l.radius_m)),
-    };
-    const src = this.map.getSource('locs') as GeoJSONSource | undefined;
-    if (src) src.setData(fc);
-    else {
-      this.map.addSource('locs', { type: 'geojson', data: fc });
-      this.map.addLayer({ id: 'locs-fill', type: 'fill', source: 'locs', paint: { 'fill-color': '#22c55e', 'fill-opacity': 0.25 } });
-      this.map.addLayer({ id: 'locs-line', type: 'line', source: 'locs', paint: { 'line-color': '#22c55e', 'line-width': 2 } });
-    }
-    if (locs.length > 0) this.map.flyTo({ center: [locs[0].lon, locs[0].lat], zoom: 13 });
+    if (!this.map?.isStyleLoaded()) return;
+    syncLocationMapLayer(this.map, this.locations());
   }
 
   async loadScopePreview(): Promise<void> {
@@ -385,7 +400,7 @@ export class SettingsComponent implements OnInit, AfterViewInit, OnDestroy {
       const payload = { ...this.form, LOCATIONS: this.locations() };
       const res = await firstValueFrom(this.http.put<SettingsResponseDto>('/api/settings', payload));
       this.form = { ...res.editable };
-      this.locations.set(((res.editable['LOCATIONS'] as LocationPlace[]) ?? []).map((l) => ({ ...l })));
+      this.locations.set(cloneLocations(res.editable['LOCATIONS']));
       this.noticeSeverity.set('success');
       this.notice.set(
         res.restart_required_keys.length > 0
@@ -395,7 +410,7 @@ export class SettingsComponent implements OnInit, AfterViewInit, OnDestroy {
       this.renderLocations();
     } catch (err: unknown) {
       this.noticeSeverity.set('error');
-      this.notice.set((err as { error?: { message?: string } })?.error?.message ?? 'Save failed');
+      this.notice.set(httpErrorMessage(err, 'Save failed'));
     } finally {
       this.saving.set(false);
     }
@@ -440,7 +455,7 @@ export class SettingsComponent implements OnInit, AfterViewInit, OnDestroy {
       );
       this.mqttTestMsg.set(res.detail);
     } catch (err: unknown) {
-      this.mqttTestMsg.set((err as { error?: { message?: string } })?.error?.message ?? 'Test failed');
+      this.mqttTestMsg.set(httpErrorMessage(err, 'Test failed'));
     }
   }
 
@@ -458,7 +473,7 @@ export class SettingsComponent implements OnInit, AfterViewInit, OnDestroy {
       this.notice.set('Password updated.');
     } catch (err: unknown) {
       this.noticeSeverity.set('error');
-      this.notice.set((err as { error?: { message?: string } })?.error?.message ?? 'Password change failed');
+      this.notice.set(httpErrorMessage(err, 'Password change failed'));
     }
   }
 

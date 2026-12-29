@@ -29,6 +29,10 @@ export const routes: Routes = [
     loadComponent: () => import('./features/auth/login.component').then((m) => m.LoginComponent),
   },
   {
+    path: 's/:token',
+    loadComponent: () => import('./features/shares/public-share.component').then((m) => m.PublicShareComponent),
+  },
+  {
     path: '',
     component: ShellComponent,
     canActivate: [requireAuthGuard],

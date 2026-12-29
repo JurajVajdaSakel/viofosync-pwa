@@ -1,9 +1,9 @@
 # ViofoSync — Engineering, Safety & Architecture Rules
 
-These always-on invariants govern both the stabilized Python v2 codebase (`viofosync_lib/`, `web/`) and the target full-stack TypeScript v3 monorepo (`apps/api/`, `apps/web/`, `packages/shared/`). For detailed procedures, activate the matching skill in `.agents/plugins/viofosync/skills/`.
+These always-on invariants govern the full-stack TypeScript v3 monorepo (`apps/api/`, `apps/web/`, `packages/shared/`). For detailed procedures, activate the matching skill in `.agents/plugins/viofosync/skills/`.
 
 ## 1. Novatek Dashcam Hardware Safety Invariants
-- **Protected Destructive Command Denylist**: Never remove, weaken, or bypass `DESTRUCTIVE_CMDS` in `viofosync_lib/_control.py` (or its TypeScript equivalent):
+- **Protected Destructive Command Denylist**: Never remove, weaken, or bypass `DESTRUCTIVE_CMDS` in `packages/shared/src/novatek.ts`:
   - `3010` (format SD card), `3011` (factory reset), `3013` (undocumented — wedges camera daemon), `3018` (restart Wi-Fi), `3023` (remove/kick user), `4003` (raw file delete — permitted **only** through the verified 3-guard post-download or explicit user-confirmed delete flow), `8230` (reboot device), `9316` (delete SSD file), `9317` (format SSD).
 - **Concurrency Ceiling (~3 Connections)**: The Novatek HTTP daemon drops/resets connections above ~3 concurrent sockets and serves control commands one at a time. All camera I/O (control `cmd=*`, GPS triage `RangeReader`, clip downloads) MUST pass through a shared bounded coordinator (semaphore of max 3 total; mutex of 1 for control commands).
 - **Primary / Fallback Failover**: Always honor `ADDRESS` -> `ADDRESS_FALLBACK` failover consistently across sync worker, GPS triage, archive operations, and live Camera Control routes.

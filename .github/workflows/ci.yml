@@ -19,22 +19,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.11"
-          cache: pip
-      - run: pip install -r requirements-dev.txt
-      # For tests/test_nginx_conf.py, which runs nginx/viofosync.conf.
-      - run: command -v nginx || { sudo apt-get update && sudo apt-get install -y nginx; }
-      - run: python -m ruff check .
-      - run: python -m pytest -q
-        env:
-          VIOFOSYNC_REQUIRE_NGINX: "1"
-
   test-v3:
     runs-on: ubuntu-latest
     steps:
@@ -42,38 +26,16 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "24"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: corepack enable && corepack prepare pnpm@12.31.0 --activate
       - run: pnpm install --frozen-lockfile
+      - run: node scripts/verify-agentic-invariants.mjs
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
-      - run: node scripts/verify-agentic-invariants.mjs
 
-  # The tests again on the Docker image's base image, whose SQLite is older
-  # than the runner's and rejects some SQL that newer versions accept.
-  test-image:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Run the tests on the Dockerfile's base image
-        run: |
-          base=$(awk '/^FROM /{print $2; exit}' Dockerfile)
-          docker run --rm -v "$PWD":/app -w /app \
-            -e PIP_ROOT_USER_ACTION=ignore -e PYTHONDONTWRITEBYTECODE=1 \
-            "$base" sh -c 'pip install -q -r requirements-dev.txt &&
-              python -c "import sqlite3; print(\"SQLite\", sqlite3.sqlite_version)" &&
-              python -m pytest -q -p no:cacheprovider'
-
-  # Publishes to Docker Hub: :edge on main pushes, :X.Y + :latest on
-  # version tags (v2.6 or 2.6 both work), and :<branch-name> on a
-  # manual dispatch from any other branch (the experiment lane). PRs
-  # get a smoke build only — no login, no push. Needs the DOCKERHUB_USERNAME repo *variable* and
-  # the DOCKERHUB_TOKEN secret (PAT with read/write/delete scope — the
-  # delete part is for the description sync step).
-  # No linux/arm/v7: uvloop and httptools ship no armv7 wheels, and the
-  # slim base image has no compiler to build them from source.
   docker:
-    needs: [test, test-image]
+    needs: [test-v3]
     timeout-minutes: 60
     runs-on: ubuntu-latest
     steps:
@@ -84,12 +46,7 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY_IMAGE }}
-          # latest must only move on release tags, never on main
           flavor: latest=false
-          # Patch tags cascade to the minor tag: v2.6.1 -> 2.6.1 + 2.6
-          # (+ latest), so :2.6 pins pick up patch fixes. v2.6 -> 2.6.
-          # The ref rule is the experiment lane: a manual dispatch from
-          # any non-main branch publishes :<branch-name> and nothing else.
           tags: |
             type=edge,branch=main
             type=match,pattern=v?(\d+\.\d+\.\d+),group=1
@@ -111,14 +68,10 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          # PRs build amd64 only — QEMU-emulated arm64 is too slow for
-          # PR feedback and adds little signal over the amd64 build.
-          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
+          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/arm64,linux/amd64' }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # Version stamp shown in the UI (web/version.py): the primary
-          # metadata version ("2.6.1" on tags, "edge" on main) + git sha.
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
             REVISION=${{ github.sha }}

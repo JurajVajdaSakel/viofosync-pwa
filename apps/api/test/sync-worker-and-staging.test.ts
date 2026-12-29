@@ -183,9 +183,11 @@ describe('SyncWorker GPS triage, DELETE_AFTER_DOWNLOAD & .import-staging recover
     const storage = new StorageService(settings, db);
     const derive = new DeriveService(settings, db);
     const geocode = new GeocodeService(db, settings, logs);
-    const archive = new ArchiveService(db, settings, hub, derive, geocode);
+    const camerasStub = { getDefaultId: () => 1 } as never;
+    const notifyStub = { notifyEvent: async () => ({ webhook_sent: false, push_sent: 0 }) } as never;
+    const archive = new ArchiveService(db, settings, hub, derive, geocode, camerasStub);
     const queue = new QueueService(db, settings, hub);
-    const worker = new SyncWorkerService(settings, db, queue, archive, storage, novatek, coord, hub, logs);
+    const worker = new SyncWorkerService(settings, db, queue, archive, storage, novatek, coord, hub, logs, notifyStub);
 
     await worker.runCycle();
 
@@ -242,7 +244,8 @@ describe('SyncWorker GPS triage, DELETE_AFTER_DOWNLOAD & .import-staging recover
     const logs = new LogsService(db, hub);
     const derive = new DeriveService(settings, db);
     const geocode = new GeocodeService(db, settings, logs);
-    const archive = new ArchiveService(db, settings, hub, derive, geocode);
+    const camerasStub = { getDefaultId: () => 1 } as never;
+    const archive = new ArchiveService(db, settings, hub, derive, geocode, camerasStub);
 
     const recovered = archive.recoverStaging();
     expect(recovered).toBe(1);

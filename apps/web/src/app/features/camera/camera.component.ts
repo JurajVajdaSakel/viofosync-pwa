@@ -7,7 +7,6 @@ import {
   OnDestroy,
   OnInit,
   ViewChild,
-  computed,
   inject,
   signal,
 } from '@angular/core';
@@ -17,8 +16,6 @@ import { Map as MapLibreMap, type GeoJSONSource } from 'maplibre-gl';
 import { ButtonModule } from 'primeng/button';
 import { InputNumberModule } from 'primeng/inputnumber';
 import { MessageModule } from 'primeng/message';
-import { SelectModule } from 'primeng/select';
-import { TagModule } from 'primeng/tag';
 import { ToggleSwitchModule } from 'primeng/toggleswitch';
 import type {
   CameraCatalogDto,
@@ -26,13 +23,51 @@ import type {
   CameraGpsDto,
   CameraInfoDto,
 } from '@viofosync/shared';
-import { formatBytes } from '../../core/format';
 import { buildMapStyle, circlePolygonGeoJson, type GeoJsonFeatureCollection } from '../../core/map-style';
 import { ThemeService } from '../../core/theme.service';
+import {
+  CameraGpsPanelComponent,
+  CameraInfoCardsComponent,
+  CameraSettingsCatalogComponent,
+} from './camera-telemetry-catalog.component';
+import { CameraViewfinderComponent } from './camera-viewfinder.component';
+import { VehicleProfilesComponent } from './vehicle-profiles.component';
+
+function apiErrorMsg(err: unknown, fallback: string): string {
+  return (err as { error?: { message?: string } })?.error?.message ?? fallback;
+}
+
+function syncGeofenceMapLayer(map: MapLibreMap, zones: CameraGeofenceDto['zones'], gps: CameraGpsDto | null): void {
+  const configured = zones.filter((z) => z.configured && z.lat !== null && z.lon !== null);
+  const fc: GeoJsonFeatureCollection = {
+    type: 'FeatureCollection',
+    features: configured.map((z) => circlePolygonGeoJson(z.lat!, z.lon!, z.radius_m ?? 50)),
+  };
+  const existing = map.getSource('zones') as GeoJSONSource | undefined;
+  if (existing) existing.setData(fc);
+  else {
+    map.addSource('zones', { type: 'geojson', data: fc });
+    map.addLayer({ id: 'zones-fill', type: 'fill', source: 'zones', paint: { 'fill-color': '#38bdf8', 'fill-opacity': 0.2 } });
+    map.addLayer({ id: 'zones-line', type: 'line', source: 'zones', paint: { 'line-color': '#38bdf8', 'line-width': 2 } });
+  }
+  const target = configured[0] ?? (gps?.fix && gps.lat != null && gps.lon != null ? gps : null);
+  if (target?.lat != null && target?.lon != null) map.flyTo({ center: [target.lon, target.lat], zoom: 15 });
+}
 
 @Component({
   selector: 'vs-camera',
-  imports: [FormsModule, ButtonModule, InputNumberModule, MessageModule, SelectModule, TagModule, ToggleSwitchModule],
+  imports: [
+    FormsModule,
+    ButtonModule,
+    InputNumberModule,
+    MessageModule,
+    ToggleSwitchModule,
+    VehicleProfilesComponent,
+    CameraViewfinderComponent,
+    CameraInfoCardsComponent,
+    CameraGpsPanelComponent,
+    CameraSettingsCatalogComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="max-w-6xl mx-auto flex flex-col gap-4">
@@ -48,67 +83,15 @@ import { ThemeService } from '../../core/theme.service';
         <p-message severity="warn">{{ error() }}</p-message>
       }
 
-      @if (info(); as ci) {
-        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div class="vs-card p-3">
-            <div class="text-xs text-[var(--vs-muted)]">Model</div>
-            <div class="text-lg font-semibold mt-0.5">{{ ci.model }}</div>
-            <div class="text-xs text-[var(--vs-muted)]">{{ firmwareLabel() }}</div>
-          </div>
-          <div class="vs-card p-3">
-            <div class="text-xs text-[var(--vs-muted)]">Detected Lenses</div>
-            <div class="text-lg font-semibold mt-0.5">{{ ci.camera_tag ?? '—' }}</div>
-          </div>
-          <div class="vs-card p-3">
-            <div class="text-xs text-[var(--vs-muted)]">SD Free Space</div>
-            <div class="text-lg font-semibold mt-0.5">{{ formatBytes(ci.free_space_bytes) }}</div>
-          </div>
-          <div class="vs-card p-3">
-            <div class="text-xs text-[var(--vs-muted)]">SD Card Status</div>
-            <p-tag
-              class="mt-1"
-              [severity]="cardTagSeverity()"
-              [value]="ci.card_status_label ?? 'unknown'"
-            />
-          </div>
-        </div>
-      }
+      <vs-vehicle-profiles (activeChanged)="loadAll()" />
+      <vs-camera-viewfinder />
+      <vs-camera-info-cards [info]="info()" />
 
       <div class="grid lg:grid-cols-12 gap-4">
-        <!-- Live GPS & Satellites -->
-        <div class="lg:col-span-5 vs-card p-4 flex flex-col gap-3">
-          <div class="flex items-center justify-between">
-            <h2 class="text-sm font-semibold">Live GPS Fix &amp; Satellites</h2>
-            @if (gps()?.supported) {
-              <p-tag [severity]="gpsTagSeverity()" [value]="gpsTagLabel()" />
-            }
-          </div>
-          @if (gps()?.supported) {
-            @if (gps()?.fix) {
-              <div class="text-xs text-[var(--vs-muted)] font-mono">
-                {{ gps()?.lat?.toFixed(5) }}, {{ gps()?.lon?.toFixed(5) }}
-              </div>
-            }
-            <div class="flex items-end gap-1.5 h-24 pt-2 border-t border-[var(--vs-border)]">
-              @for (sat of gps()?.satellites ?? []; track sat.num) {
-                <div class="flex-1 flex flex-col items-center gap-1 min-w-[14px]">
-                  <div class="w-full bg-[var(--vs-surface-alt)] rounded-t h-16 flex items-end overflow-hidden">
-                    <div
-                      class="w-full transition-all"
-                      [class]="sat.snr > 0 ? 'bg-[var(--vs-ok)]' : 'bg-[var(--vs-border)]'"
-                      [style.height.%]="Math.min(100, Math.max(4, sat.snr * 2))"
-                    ></div>
-                  </div>
-                  <span class="text-[10px] text-[var(--vs-muted)]">{{ sat.num }}</span>
-                </div>
-              }
-            </div>
-          } @else {
-            <p class="text-xs text-[var(--vs-muted)]">Connect a compatible camera to inspect live satellite telemetry.</p>
-          }
+        <div class="lg:col-span-5">
+          <vs-camera-gps-panel [gps]="gps()" />
         </div>
 
-        <!-- Geofence map + controls -->
         <div class="lg:col-span-7 vs-card p-4 flex flex-col gap-3">
           <h2 class="text-sm font-semibold">Camera Geofence Zones</h2>
           <div #geoMap class="vs-gesture-surface h-48 w-full rounded-lg overflow-hidden border border-[var(--vs-border)]"></div>
@@ -136,39 +119,7 @@ import { ThemeService } from '../../core/theme.service';
         </div>
       </div>
 
-      <!-- Writable settings catalog -->
-      @if (catalog(); as cat) {
-        <div class="vs-card p-4 flex flex-col gap-3">
-          <div class="flex items-center justify-between">
-            <h2 class="text-sm font-semibold">Writable Settings Catalog ({{ cat.model }})</h2>
-            @if (cat.recording === 1) {
-              <p-tag severity="danger" value="Recording Active" />
-            }
-          </div>
-          <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-3">
-            @for (s of cat.settings; track s.cmd) {
-              <div class="vs-surface-alt rounded-lg p-3 flex flex-col gap-1.5">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-xs font-medium truncate" [title]="s.key">{{ s.key }}</span>
-                  <span class="text-[10px] font-mono text-[var(--vs-muted)]">#{{ s.cmd }}</span>
-                </div>
-                <p-select
-                  [options]="s.options"
-                  optionLabel="value"
-                  optionValue="index"
-                  [ngModel]="s.current"
-                  (ngModelChange)="updateSetting(s.key, $event)"
-                  [disabled]="!s.supported"
-                  fluid
-                />
-                @if (!s.supported && s.unsupported_reason) {
-                  <span class="text-[11px] text-[var(--vs-warn)]">{{ s.unsupported_reason }}</span>
-                }
-              </div>
-            }
-          </div>
-        </div>
-      }
+      <vs-camera-settings-catalog [catalog]="catalog()" (settingChanged)="updateSetting($event.key, $event.value)" />
     </div>
   `,
 })
@@ -185,23 +136,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   readonly catalog = signal<CameraCatalogDto | null>(null);
   readonly gps = signal<CameraGpsDto | null>(null);
   readonly geofence = signal<CameraGeofenceDto | null>(null);
-
-  readonly firmwareLabel = computed(() => {
-    const ci = this.info();
-    return ci?.firmware_parts?.version ?? ci?.firmware ?? '—';
-  });
-  readonly cardTagSeverity = computed<'success' | 'danger'>(() =>
-    this.info()?.card_status === 1 ? 'success' : 'danger',
-  );
-  readonly gpsTagSeverity = computed<'success' | 'warn'>(() => (this.gps()?.fix ? 'success' : 'warn'));
-  readonly gpsTagLabel = computed(() => {
-    const g = this.gps();
-    return g?.fix ? `${g.tracked}/${g.in_view} sats` : 'No fix';
-  });
-
   captureRadius = 50;
-  readonly formatBytes = formatBytes;
-  readonly Math = Math;
 
   async ngOnInit(): Promise<void> {
     await this.loadAll();
@@ -243,45 +178,15 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
       this.geofence.set(geofence);
       this.renderZones();
     } catch (err: unknown) {
-      this.error.set(
-        (err as { error?: { message?: string } })?.error?.message ?? 'Camera unreachable or not configured',
-      );
+      this.error.set(apiErrorMsg(err, 'Camera unreachable or not configured'));
     } finally {
       this.loading.set(false);
     }
   }
 
-  private updateZonesGeoJsonSource(zones: CameraGeofenceDto['zones']): void {
-    if (!this.map) return;
-    const features = zones.map((z) => circlePolygonGeoJson(z.lat!, z.lon!, z.radius_m ?? 50));
-    const fc: GeoJsonFeatureCollection = { type: 'FeatureCollection', features };
-    const existing = this.map.getSource('zones') as GeoJSONSource | undefined;
-    if (existing) {
-      existing.setData(fc);
-      return;
-    }
-    this.map.addSource('zones', { type: 'geojson', data: fc });
-    this.map.addLayer({ id: 'zones-fill', type: 'fill', source: 'zones', paint: { 'fill-color': '#38bdf8', 'fill-opacity': 0.2 } });
-    this.map.addLayer({ id: 'zones-line', type: 'line', source: 'zones', paint: { 'line-color': '#38bdf8', 'line-width': 2 } });
-  }
-
-  private centerMapOnZonesOrFix(zones: CameraGeofenceDto['zones']): void {
-    if (!this.map) return;
-    if (zones.length > 0) {
-      this.map.flyTo({ center: [zones[0].lon!, zones[0].lat!], zoom: 15 });
-      return;
-    }
-    const g = this.gps();
-    if (g?.fix && g.lat != null && g.lon != null) {
-      this.map.flyTo({ center: [g.lon, g.lat], zoom: 15 });
-    }
-  }
-
   private renderZones(): void {
     if (!this.map?.isStyleLoaded()) return;
-    const zones = (this.geofence()?.zones ?? []).filter((z) => z.configured && z.lat !== null && z.lon !== null);
-    this.updateZonesGeoJsonSource(zones);
-    this.centerMapOnZonesOrFix(zones);
+    syncGeofenceMapLayer(this.map, this.geofence()?.zones ?? [], this.gps());
   }
 
   async updateSetting(key: string, value: number): Promise<void> {
@@ -289,7 +194,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
       await firstValueFrom(this.http.post(`/api/camera/settings/${encodeURIComponent(key)}`, { value }));
       await this.loadAll();
     } catch (err: unknown) {
-      this.error.set((err as { error?: { message?: string } })?.error?.message ?? 'Failed to apply setting');
+      this.error.set(apiErrorMsg(err, 'Failed to apply setting'));
     }
   }
 
@@ -300,7 +205,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
       );
       this.renderZones();
     } catch (err: unknown) {
-      this.error.set((err as { error?: { message?: string } })?.error?.message ?? 'Failed to update zone');
+      this.error.set(apiErrorMsg(err, 'Failed to update zone'));
     }
   }
 
@@ -315,7 +220,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
       );
       this.renderZones();
     } catch (err: unknown) {
-      this.error.set((err as { error?: { message?: string } })?.error?.message ?? 'No GPS fix to capture zone');
+      this.error.set(apiErrorMsg(err, 'No GPS fix to capture zone'));
     }
   }
 }

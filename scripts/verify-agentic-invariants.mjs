@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * Verifies ViofoSync agentic, safety, and offline-LAN invariants:
+ * Verifies ViofoSync v3 agentic, safety, and offline-LAN invariants:
  * 1. Valid JSON/JSONC in plugin manifests, hooks, MCP config, and .fallowrc.jsonc
  * 2. Valid YAML frontmatter (name + description) in every SKILL.md
  * 3. Secret-free MCP configuration
  * 4. Zero DomSanitizer.bypassSecurityTrust* in frontend source
  * 5. Zero external runtime CDN URLs (unpkg/jsdelivr/cdnjs) in HTML files
- * 6. Protected DESTRUCTIVE_CMDS denylist intact in viofosync_lib/_control.py
+ * 6. Protected DESTRUCTIVE_CMDS denylist intact in packages/shared/src/novatek.ts
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,34 +16,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const errors = [];
 
 function stripJsonComments(text) {
-  let out = '';
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    const next = text[i + 1];
-    if (inString) {
-      out += ch;
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      out += ch;
-    } else if (ch === '/' && next === '/') {
-      while (i < text.length && text[i] !== '\n') i++;
-      out += '\n';
-    } else if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
-      i++;
-    } else {
-      out += ch;
-    }
-  }
-  return out.replace(/,\s*([}\]])/g, '$1');
+  return text
+    .replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m.startsWith('"') ? m : ''))
+    .replace(/,\s*([}\]])/g, '$1');
 }
 
 function readJsonFile(relPath, jsonc = false) {
@@ -64,7 +39,7 @@ function readJsonFile(relPath, jsonc = false) {
 function walkFiles(dir, predicate, acc = []) {
   if (!fs.existsSync(dir)) return acc;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name === 'vendor' || entry.name === '.git') continue;
+    if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.angular' || entry.name === '.git') continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) walkFiles(full, predicate, acc);
     else if (predicate(full)) acc.push(full);
@@ -116,46 +91,29 @@ for (const relPath of ['.agents/plugins/viofosync/mcp_config.json', '.vscode/mcp
 }
 
 // 4. Zero bypassSecurityTrust* in frontend source
-for (const srcDir of ['web/static', 'apps/web/src']) {
-  for (const file of walkFiles(path.join(root, srcDir), (f) => /\.(js|ts|html)$/.test(f))) {
-    const raw = fs.readFileSync(file, 'utf8');
-    if (raw.includes('bypassSecurityTrust')) {
-      errors.push(`Forbidden bypassSecurityTrust reference in ${path.relative(root, file)}`);
-    }
+for (const file of walkFiles(path.join(root, 'apps/web/src'), (f) => /\.(js|ts|html)$/.test(f))) {
+  const raw = fs.readFileSync(file, 'utf8');
+  if (raw.includes('bypassSecurityTrust')) {
+    errors.push(`Forbidden bypassSecurityTrust reference in ${path.relative(root, file)}`);
   }
 }
 
 // 5. Zero external runtime CDN assets in HTML files
 const cdnRe = /https?:\/\/(unpkg\.com|cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com)\b/i;
-for (const htmlDir of ['web/static', 'apps/web']) {
-  for (const file of walkFiles(path.join(root, htmlDir), (f) => /\.html$/i.test(f))) {
-    const raw = fs.readFileSync(file, 'utf8');
-    const hit = raw.match(cdnRe);
-    if (hit) {
-      errors.push(`External runtime CDN URL (${hit[0]}) found in ${path.relative(root, file)}`);
-    }
+for (const file of walkFiles(path.join(root, 'apps/web'), (f) => /\.html$/i.test(f))) {
+  const raw = fs.readFileSync(file, 'utf8');
+  const hit = raw.match(cdnRe);
+  if (hit) {
+    errors.push(`External runtime CDN URL (${hit[0]}) found in ${path.relative(root, file)}`);
   }
 }
 
-// 6. Protect DESTRUCTIVE_CMDS denylist in viofosync_lib/_control.py and packages/shared/src/novatek.ts
+// 6. Mandatory DESTRUCTIVE_CMDS denylist in packages/shared/src/novatek.ts
 const requiredDestructiveIds = ['3010', '3011', '3013', '3018', '3023', '4003', '8230', '9316', '9317'];
-const controlPath = path.join(root, 'viofosync_lib/_control.py');
-if (fs.existsSync(controlPath)) {
-  const raw = fs.readFileSync(controlPath, 'utf8');
-  const blockMatch = raw.match(/DESTRUCTIVE_CMDS\s*:\s*dict\[int,\s*str\]\s*=\s*\{([\s\S]*?)\}/);
-  if (!blockMatch) {
-    errors.push('Could not locate DESTRUCTIVE_CMDS dict in viofosync_lib/_control.py');
-  } else {
-    for (const id of requiredDestructiveIds) {
-      if (!new RegExp(`\\b${id}\\s*:`).test(blockMatch[1])) {
-        errors.push(`DESTRUCTIVE_CMDS in viofosync_lib/_control.py missing required ID ${id}`);
-      }
-    }
-  }
-}
-
 const tsNovatekPath = path.join(root, 'packages/shared/src/novatek.ts');
-if (fs.existsSync(tsNovatekPath)) {
+if (!fs.existsSync(tsNovatekPath)) {
+  errors.push('Missing required file: packages/shared/src/novatek.ts');
+} else {
   const raw = fs.readFileSync(tsNovatekPath, 'utf8');
   const blockMatch = raw.match(/DESTRUCTIVE_CMDS\s*(?::\s*Record<[^>]+>)?\s*=\s*\{([\s\S]*?)\}/);
   if (!blockMatch) {

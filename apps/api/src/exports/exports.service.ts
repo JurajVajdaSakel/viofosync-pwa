@@ -9,6 +9,7 @@ import {
   PIP_MAIN_FOR_TYPE,
   PIP_PARTNER_FOR_TYPE,
   createDefaultProjectAst,
+  exportDownloadName,
   getExportPresetSpec,
   parseClipIds,
   parseViofoFilename,
@@ -27,6 +28,7 @@ import { parseGpxFile } from '../gps/journeys.js';
 import type { GpsPoint } from '../gps/mp4-gps.js';
 import { HubService } from '../hub/hub.service.js';
 import { resolveMediaBinary } from '../media/derive.service.js';
+import { NotifyService } from '../notify/notify.service.js';
 import { EncoderProbeService } from './encoder-probe.service.js';
 import {
   compileSegments,
@@ -99,6 +101,7 @@ export class ExportsService implements OnModuleInit {
     @Inject(ArchiveService) private readonly archive: ArchiveService,
     @Inject(EditorService) private readonly editor: EditorService,
     @Inject(EncoderProbeService) private readonly probeSvc: EncoderProbeService,
+    @Inject(NotifyService) private readonly notify: NotifyService,
   ) {}
 
   onModuleInit(): void {
@@ -204,6 +207,19 @@ export class ExportsService implements OnModuleInit {
     return createDefaultProjectAst(inTs, outTs, fallbackChannels[0] ?? 'front', fallbackChannels[1] ?? null);
   }
 
+  private resolveCreationWindow(
+    input: ReturnType<typeof CreateExportJobSchema.parse>,
+    proj: ReturnType<EditorService['getProject']> | null,
+    span: { day: string; minTs: number; maxEndTs: number } | null,
+  ) {
+    const pick = <T>(...vals: Array<T | null | undefined>): T | null => vals.find((v) => v != null) ?? null;
+    return {
+      title: pick(input.title, proj?.title),
+      inTs: pick(input.in_ts, input.clip_start, proj?.in_ts, span?.minTs),
+      outTs: pick(input.out_ts, input.clip_end, proj?.out_ts, span?.maxEndTs),
+    };
+  }
+
   private resolveCreationSpec(input: ReturnType<typeof CreateExportJobSchema.parse>) {
     const spec: StoredSpec = {
       day: input.day,
@@ -217,9 +233,7 @@ export class ExportsService implements OnModuleInit {
     }
     const span = !spec.day && input.clip_ids?.length ? this.lookupClipsSpan(input.clip_ids) : null;
     if (span) spec.day = span.day;
-    const title = input.title ?? proj?.title ?? null;
-    const inTs = input.in_ts ?? input.clip_start ?? proj?.in_ts ?? span?.minTs ?? null;
-    const outTs = input.out_ts ?? input.clip_end ?? proj?.out_ts ?? span?.maxEndTs ?? null;
+    const { title, inTs, outTs } = this.resolveCreationWindow(input, proj, span);
     const clipIds =
       input.clip_ids && input.clip_ids.length > 0
         ? input.clip_ids
@@ -258,6 +272,17 @@ export class ExportsService implements OnModuleInit {
     return this.getJob(id);
   }
 
+  private resolveSourceBounds(
+    row: ExportJobRow,
+    span: { day: string; minTs: number; maxEndTs: number } | null,
+    first: { key_ts: number; duration_s: number } | undefined,
+  ): { inTs: number; outTs: number } {
+    const inTs = row.clip_start ?? span?.minTs ?? first?.key_ts ?? 0;
+    const fallbackOut = first ? first.key_ts + first.duration_s : inTs + 10;
+    const outTs = row.clip_end ?? span?.maxEndTs ?? Math.max(inTs + 10, fallbackOut);
+    return { inTs, outTs };
+  }
+
   private resolveSource(row: ExportJobRow, availableEncoders: ReadonlySet<string>): ResolvedExportSource {
     const spec = row.spec_json ? (JSON.parse(row.spec_json) as StoredSpec) : {};
     const parsedIds = parseClipIds(row.clip_ids);
@@ -267,8 +292,7 @@ export class ExportsService implements OnModuleInit {
     const detail = this.archive.getDayDetail(day);
     const dayRows = this.archive.getAllDayRows(day);
     const first = detail.captures[0];
-    const inTs = row.clip_start ?? span?.minTs ?? first?.key_ts ?? 0;
-    const outTs = row.clip_end ?? span?.maxEndTs ?? Math.max(inTs + 10, (first?.key_ts ?? inTs) + (first?.duration_s ?? 60));
+    const { inTs, outTs } = this.resolveSourceBounds(row, span, first);
     const project = spec.project ?? this.defaultProjectForLegacyType(row.type, inTs, outTs, first?.channels ?? []);
 
     return {
@@ -339,6 +363,7 @@ export class ExportsService implements OnModuleInit {
         .run(finalPath, size, Math.floor(Date.now() / 1000), row.id);
       this.hub.broadcast({ type: 'export_progress', data: { job_id: row.id, progress: 1, state: 'done', phase: 'done' } });
       this.hub.broadcast({ type: 'export_changed', data: { job_id: row.id, state: 'done' } });
+      void this.notify.notifyEvent('export_done', 'Export Ready', `${row.title ?? `Export #${row.id}`} (${presetSpec.label}) finished.`);
     } catch (err) {
       const cur = this.db.sqlite.prepare('SELECT state FROM export_jobs WHERE id = ?').get(row.id) as { state: string } | undefined;
       for (const f of [...this.activeTemps, partPath]) safeUnlinkFile(f);
@@ -398,6 +423,17 @@ export class ExportsService implements OnModuleInit {
     }
     this.hub.broadcast({ type: 'export_changed', data: { job_id: id, state: 'cancelled' } });
     return this.getJob(id);
+  }
+
+  formatJobDownloadName(job: ExportJobDto, ext: string): string {
+    const clips: Array<{ timestamp: number }> = [];
+    if (job.clip_start) {
+      clips.push({ timestamp: job.clip_start });
+      if (job.clip_end && job.clip_end > job.clip_start + 60) {
+        clips.push({ timestamp: job.clip_end });
+      }
+    }
+    return exportDownloadName(job.type, clips, job.id, this.settings.get().INSTANCE_NAME, ext);
   }
 
   deleteJob(id: number): { deleted: boolean } {

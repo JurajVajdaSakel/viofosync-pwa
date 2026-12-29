@@ -14,9 +14,11 @@ import { ImportsModule } from './imports/imports.module.js';
 import { LogsModule } from './logs/logs.module.js';
 import { MediaModule } from './media/media.module.js';
 import { MqttModule } from './mqtt/mqtt.module.js';
+import { NotifyModule } from './notify/notify.module.js';
 import { NovatekModule } from './novatek/novatek.module.js';
 import { QueueModule } from './queue/queue.module.js';
 import { SetupController } from './setup/setup.controller.js';
+import { SharesModule } from './shares/shares.module.js';
 import { StorageModule } from './storage/storage.module.js';
 
 @Module({
@@ -37,6 +39,8 @@ import { StorageModule } from './storage/storage.module.js';
     DebugModule,
     EditorModule,
     ExportsModule,
+    SharesModule,
+    NotifyModule,
     MqttModule,
   ],
   controllers: [SettingsController, SetupController],

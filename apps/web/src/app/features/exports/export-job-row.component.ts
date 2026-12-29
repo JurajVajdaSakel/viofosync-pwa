@@ -5,6 +5,7 @@ import type { ExportJobDto } from '@viofosync/shared';
 import { formatBytes } from '../../core/format';
 import { WsProgressService } from '../../core/ws-progress.service';
 import { ExportJobActionsComponent } from './export-job-actions.component';
+import { ExportShareDialogComponent } from './export-share-dialog.component';
 
 const SEVERITY_MAP: Record<string, 'success' | 'info' | 'warn' | 'danger' | 'secondary'> = {
   done: 'success',
@@ -17,7 +18,7 @@ const SEVERITY_MAP: Record<string, 'success' | 'info' | 'warn' | 'danger' | 'sec
 
 @Component({
   selector: 'vs-export-job-row',
-  imports: [ExportJobActionsComponent, ProgressBarModule, TagModule],
+  imports: [ExportJobActionsComponent, ExportShareDialogComponent, ProgressBarModule, TagModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="vs-card p-3 flex flex-col gap-2 text-xs">
@@ -42,9 +43,15 @@ const SEVERITY_MAP: Record<string, 'success' | 'info' | 'warn' | 'danger' | 'sec
           (resume)="resume.emit(job().id)"
           (cancel)="cancel.emit(job().id)"
           (togglePreview)="previewOpen.update((v) => !v)"
+          (share)="shareOpen.set(true)"
           (remove)="remove.emit(job().id)"
         />
       </div>
+      <vs-export-share-dialog
+        [jobId]="job().id"
+        [jobTitle]="job().title || 'Export #' + job().id"
+        [(visible)]="shareOpen"
+      />
 
       @if (liveState() === 'running' || liveState() === 'paused' || liveState() === 'queued') {
         <p-progressbar [value]="livePct()" [showValue]="true" />
@@ -74,6 +81,7 @@ export class ExportJobRowComponent {
   readonly remove = output<number>();
 
   readonly previewOpen = signal(false);
+  readonly shareOpen = signal(false);
   readonly formatBytes = formatBytes;
 
   readonly liveTick = computed(() => this.ws.exportProgress()[this.job().id] ?? null);

@@ -16,6 +16,7 @@ import {
 } from '../gps/mp4-gps.js';
 import { HubService } from '../hub/hub.service.js';
 import { LogsService } from '../logs/logs.service.js';
+import { NotifyService } from '../notify/notify.service.js';
 import { FileRangeReader, NovatekService, type RemoteRecording } from '../novatek/novatek.service.js';
 import { StorageService } from '../storage/storage.service.js';
 import { QueueService, scopeMatchesClip } from './queue.service.js';
@@ -48,6 +49,7 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     @Inject(CameraConnectionCoordinator) private readonly coordinator: CameraConnectionCoordinator,
     @Inject(HubService) private readonly hub: HubService,
     @Inject(LogsService) private readonly logs: LogsService,
+    @Inject(NotifyService) private readonly notify: NotifyService,
   ) {}
 
   onModuleInit(): void {
@@ -109,6 +111,7 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
         message: `disk ${usage.used_pct}% full`,
         at: Math.floor(Date.now() / 1000),
       });
+      void this.notify.notifyEvent('disk_critical', 'Disk Nearly Full', `Recordings storage is ${usage.used_pct}% full.`);
       return true;
     }
     return false;
@@ -179,18 +182,22 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     return { skipped: false };
   }
 
-  private async extractLocalGpx(dest: string, parsed: ParsedFilename): Promise<void> {
+  private async extractLocalGpx(dest: string, parsed: ParsedFilename, brakeThresholdG: number): Promise<number> {
     try {
       const fr = new FileRangeReader(dest);
       try {
         const pts = await extractMp4GpsTrack(fr, parsed.captureEpoch);
-        if (pts.length > 0) fs.writeFileSync(`${dest}.gpx`, generateGpx(pts));
+        if (pts.length > 0) {
+          fs.writeFileSync(`${dest}.gpx`, generateGpx(pts));
+          return detectGpsAnomalies(pts, { brakeThresholdG }).length;
+        }
       } finally {
         fr.close();
       }
     } catch {
       // Non-fatal GPX extract
     }
+    return 0;
   }
 
   private async maybeDeleteAfterDownload(
@@ -242,7 +249,17 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
         .prepare("UPDATE download_queue SET state = 'done', finished_at = ?, last_error = NULL WHERE id = ?")
         .run(Math.floor(Date.now() / 1000), item.id);
       if (snap.GPS_EXTRACT && parsed?.isGpsLens) {
-        await this.extractLocalGpx(dest, parsed);
+        const anomalies = await this.extractLocalGpx(dest, parsed, snap.ANOMALY_BRAKE_G);
+        if (anomalies > 0) {
+          void this.notify.notifyEvent(
+            'anomaly_detected',
+            'Hard Braking / Anomaly Detected',
+            `Detected ${anomalies} GPS anomaly event(s) in ${item.filename}`,
+          );
+        }
+      }
+      if (ro) {
+        void this.notify.notifyEvent('ro_synced', 'RO Event Clip Synced', `Downloaded ${item.filename}`);
       }
       await this.maybeDeleteAfterDownload(address, item, dest, ro, snap);
     } catch (err) {
@@ -250,6 +267,17 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
         .prepare("UPDATE download_queue SET state = 'failed', attempts = attempts + 1, last_error = ? WHERE id = ?")
         .run(err instanceof Error ? err.message : String(err), item.id);
     }
+  }
+
+  private shouldSkipPendingItem(
+    item: PendingQueueRow,
+    ro: boolean,
+    scope: SyncScope,
+    recordState: number | null,
+    newestTs: number,
+  ): boolean {
+    if (!item.requested_at && !scopeMatchesClip(scope, ro, item.event_type)) return true;
+    return recordState !== 0 && Boolean(item.recorded_at) && newestTs - (item.recorded_at ?? 0) <= 3;
   }
 
   private async processPendingItems(
@@ -274,8 +302,7 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     for (const item of pending) {
       if (this.stopped) break;
       const ro = isRoSource(item.source_dir);
-      if (!item.requested_at && !scopeMatchesClip(scope, ro, item.event_type)) continue;
-      if (recordState !== 0 && item.recorded_at && newestTs - item.recorded_at <= 3) continue;
+      if (this.shouldSkipPendingItem(item, ro, scope, recordState, newestTs)) continue;
 
       const parsed = parseViofoFilename(item.filename);
       if (triageOn && parsed?.isGpsLens && item.triage_attempts === 0) {

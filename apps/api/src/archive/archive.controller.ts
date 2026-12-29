@@ -78,12 +78,14 @@ export class ArchiveController {
     @Query('driving') driving = 'true',
     @Query('parking') parking = 'true',
     @Query('ro') ro = 'true',
+    @Query('camera_id') cameraId?: string,
   ) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new BadRequestException('bad date format, use YYYY-MM-DD');
     return this.archive.getDayDetail(date, {
       driving: driving !== 'false',
       parking: parking !== 'false',
       ro: ro !== 'false',
+      cameraId: cameraId ? Number(cameraId) : undefined,
     });
   }
 

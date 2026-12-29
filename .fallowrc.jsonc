@@ -1,12 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
   "entry": [
-    "web/static/app.js",
-    "web/static/timeline.js",
-    "web/static/setup.js",
-    "web/static/styles.css",
-    "web/static/light.css",
-    "web/static/setup.css",
     "scripts/*.mjs",
     ".agents/plugins/viofosync/hooks/*.mjs",
     "packages/shared/src/index.ts",
@@ -18,17 +12,12 @@
     "apps/web/src/**/*.spec.ts"
   ],
   "ignorePatterns": [
-    "web/static/vendor/**",
-    ".venv/**",
     ".agents/skills/**",
     "dist/**",
     "**/dist/**",
     ".angular/**",
     "**/.angular/**",
     "coverage/**"
-  ],
-  "ignoreUnresolvedImports": [
-    "/static/**"
   ],
   "ignoreDependencies": [
     "primeicons",
