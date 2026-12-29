@@ -66,7 +66,13 @@ CREATE TABLE IF NOT EXISTS export_jobs (
     started_at    INTEGER,
     finished_at   INTEGER,
     clip_start    INTEGER,
-    clip_end      INTEGER
+    clip_end      INTEGER,
+    preset        TEXT,
+    title         TEXT,
+    project_id    INTEGER,
+    encoder       TEXT,
+    spec_json     TEXT,
+    output_bytes  INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS derive_queue (
@@ -318,6 +324,20 @@ export function runMigrations(sqlite: BetterSqlite3.Database, dbPath: string): {
   for (const [col, def] of clipIndexAdditions) {
     if (!columnExists(sqlite, 'clip_index', col)) {
       sqlite.exec(`ALTER TABLE clip_index ADD COLUMN ${col} ${def}`);
+    }
+  }
+
+  const exportJobAdditions: Array<[string, string]> = [
+    ['preset', 'TEXT'],
+    ['title', 'TEXT'],
+    ['project_id', 'INTEGER'],
+    ['encoder', 'TEXT'],
+    ['spec_json', 'TEXT'],
+    ['output_bytes', 'INTEGER'],
+  ];
+  for (const [col, def] of exportJobAdditions) {
+    if (!columnExists(sqlite, 'export_jobs', col)) {
+      sqlite.exec(`ALTER TABLE export_jobs ADD COLUMN ${col} ${def}`);
     }
   }
 

@@ -44,7 +44,7 @@ export const routes: Routes = [
       },
       {
         path: 'exports',
-        loadComponent: () => import('./features/exports/exports-shell.component').then((m) => m.ExportsShellComponent),
+        loadComponent: () => import('./features/exports/exports.component').then((m) => m.ExportsComponent),
       },
       {
         path: 'queue',

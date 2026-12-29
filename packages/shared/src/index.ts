@@ -4,6 +4,7 @@ export * from './command-map.js';
 export * from './dtos.js';
 export * from './editor.js';
 export * from './events.js';
+export * from './exports.js';
 export * from './filenames.js';
 export * from './multicam.js';
 export * from './novatek.js';

@@ -73,6 +73,13 @@ export const exportJobs = sqliteTable('export_jobs', {
   finished_at: integer('finished_at'),
   clip_start: integer('clip_start'),
   clip_end: integer('clip_end'),
+  // Additive v3 columns
+  preset: text('preset'),
+  title: text('title'),
+  project_id: integer('project_id'),
+  encoder: text('encoder'),
+  spec_json: text('spec_json'),
+  output_bytes: integer('output_bytes'),
 });
 
 export const deriveQueue = sqliteTable(

@@ -69,6 +69,14 @@ const LAYOUT_OPTIONS: ReadonlyArray<{ id: CollageLayoutId; label: string; icon: 
             <i class="pi pi-sliders-h"></i>
             <span>Edit</span>
           </a>
+          <a
+            routerLink="/exports"
+            [queryParams]="{ day: day(), ts: captureKeyTs() }"
+            class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--vs-border)] text-xs hover:bg-[var(--vs-surface-alt)]"
+          >
+            <i class="pi pi-download"></i>
+            <span>Export</span>
+          </a>
         }
       </div>
     </div>
