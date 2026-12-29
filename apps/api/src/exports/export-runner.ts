@@ -75,22 +75,36 @@ export async function compileSegments(
   let cursorOffset = 0;
 
   for (const seg of source.project.segments) {
-    const overlap = source.captures.filter((c) => c.key_ts + c.duration_s > seg.startTs && c.key_ts < seg.endTs);
-    if (overlap.length === 0) continue;
-    const cap = overlap.find((c) => seg.startTs >= c.key_ts && seg.startTs < c.key_ts + c.duration_s) ?? overlap[0];
-    const segDur = Math.max(0.25, Math.min(seg.endTs - seg.startTs, cap.duration_s - Math.max(0, seg.startTs - cap.key_ts)));
-    const pieces: ExportSegmentPiece[] = [];
-    for (const [ch, slot] of Object.entries(cap.slots)) {
-      if (!slot) continue;
-      const clipPath = source.clipPathById.get(slot.id);
-      if (!clipPath || !fs.existsSync(clipPath)) continue;
-      const info = await getInfo(clipPath);
-      const offsetS = Math.max(0, seg.startTs - cap.key_ts);
-      pieces.push({ channel: ch, clipPath, offsetS, durationS: segDur, hasAudio: info.hasAudio });
+    const overlap = source.captures
+      .filter((c) => c.key_ts + c.duration_s > seg.startTs && c.key_ts < seg.endTs)
+      .sort((a, b) => a.key_ts - b.key_ts);
+    for (let cIdx = 0; cIdx < overlap.length; cIdx++) {
+      const cap = overlap[cIdx];
+      const nextCapStart = overlap[cIdx + 1]?.key_ts;
+      const capEnd =
+        nextCapStart !== undefined ? Math.min(cap.key_ts + cap.duration_s, nextCapStart) : cap.key_ts + cap.duration_s;
+      const subStart = Math.max(seg.startTs, cap.key_ts);
+      const subEnd = Math.min(seg.endTs, capEnd);
+      if (subEnd - subStart < 0.1) continue;
+      const subDur = subEnd - subStart;
+      const offsetS = Math.max(0, subStart - cap.key_ts);
+      const pieces: ExportSegmentPiece[] = [];
+      for (const [ch, slot] of Object.entries(cap.slots)) {
+        if (!slot) continue;
+        const clipPath = source.clipPathById.get(slot.id);
+        if (!clipPath || !fs.existsSync(clipPath)) continue;
+        const info = await getInfo(clipPath);
+        pieces.push({ channel: ch, clipPath, offsetS, durationS: subDur, hasAudio: info.hasAudio });
+      }
+      if (pieces.length === 0) continue;
+      segments.push({
+        segment: { ...seg, startTs: subStart, endTs: subEnd },
+        startOffsetS: cursorOffset,
+        durationS: subDur,
+        pieces,
+      });
+      cursorOffset += subDur;
     }
-    if (pieces.length === 0) continue;
-    segments.push({ segment: seg, startOffsetS: cursorOffset, durationS: segDur, pieces });
-    cursorOffset += segDur;
   }
 
   return { segments, streamInfos: [...infoCache.values()], totalDurationS: Math.max(0.25, cursorOffset) };
@@ -118,10 +132,11 @@ function runFfmpegWithProgress(
       const lines = buf.split('\n');
       buf = lines.pop() ?? '';
       for (const line of lines) {
-        if (!line.startsWith('out_time_ms=')) continue;
-        const us = Number(line.slice('out_time_ms='.length).trim());
+        if (!line.startsWith('out_time_us=') && !line.startsWith('out_time_ms=')) continue;
+        const eqIdx = line.indexOf('=');
+        const us = Number(line.slice(eqIdx + 1).trim());
         const now = Date.now();
-        if (Number.isFinite(us) && now - lastEmit >= 250) {
+        if (Number.isFinite(us) && us > 0 && now - lastEmit >= 250) {
           lastEmit = now;
           cb.onProgress(Math.max(0, Math.min(0.99, us / 1_000_000 / Math.max(0.25, totalDurationS))), phase);
         }

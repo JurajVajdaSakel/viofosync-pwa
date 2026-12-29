@@ -95,7 +95,13 @@ export class ExportsController {
       throw new NotFoundException('export output not available');
     }
     const spec = getExportPresetSpec(job.preset);
-    const clips = job.clip_start ? [{ timestamp: job.clip_start }] : [];
+    const clips: Array<{ timestamp: number }> = [];
+    if (job.clip_start) {
+      clips.push({ timestamp: job.clip_start });
+      if (job.clip_end && job.clip_end > job.clip_start + 60) {
+        clips.push({ timestamp: job.clip_end });
+      }
+    }
     const filename = exportDownloadName(job.type, clips, job.id, this.settings.get().INSTANCE_NAME, spec.ext);
     return streamFileWithByteRange(req, reply, job.output_path, {
       mime: spec.mime,

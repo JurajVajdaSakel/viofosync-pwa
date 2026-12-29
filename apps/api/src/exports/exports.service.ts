@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BadRequestException, Inject, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import {
+  CHANNEL_FOR_LETTER,
   CreateExportJobSchema,
+  JOIN_LETTER_FOR_TYPE,
+  PIP_MAIN_FOR_TYPE,
+  PIP_PARTNER_FOR_TYPE,
   createDefaultProjectAst,
   getExportPresetSpec,
   parseClipIds,
@@ -161,6 +165,45 @@ export class ExportsService implements OnModuleInit {
       .flatMap((c) => Object.values(c.slots).map((s) => s?.id).filter((id): id is number => Boolean(id)));
   }
 
+  private lookupClipsSpan(clipIds: readonly number[]): { day: string; minTs: number; maxEndTs: number } | null {
+    if (clipIds.length === 0) return null;
+    const rows = this.db.queryByJsonList<{ day: string; timestamp: number; dur: number }>(
+      `SELECT substr(COALESCE(group_name, date(timestamp, 'unixepoch', 'localtime')), 1, 10) AS day,
+              timestamp,
+              COALESCE(duration_s, 60) AS dur
+       FROM clip_index
+       WHERE id IN (SELECT value FROM json_each(?))`,
+      clipIds.map(String),
+    );
+    if (rows.length === 0) return null;
+    return {
+      day: rows[0].day,
+      minTs: Math.min(...rows.map((r) => r.timestamp)),
+      maxEndTs: Math.max(...rows.map((r) => r.timestamp + r.dur)),
+    };
+  }
+
+  private defaultProjectForLegacyType(
+    jobType: string,
+    inTs: number,
+    outTs: number,
+    fallbackChannels: readonly string[],
+  ): EditorProjectAst {
+    const pipMain = PIP_MAIN_FOR_TYPE[jobType];
+    const pipPartner = PIP_PARTNER_FOR_TYPE[jobType];
+    if (pipMain && pipPartner) {
+      const ast = createDefaultProjectAst(inTs, outTs, pipMain, pipPartner);
+      ast.segments[0].layout = 'dual_pip';
+      return ast;
+    }
+    const joinLetter = JOIN_LETTER_FOR_TYPE[jobType];
+    const joinChannel = joinLetter ? CHANNEL_FOR_LETTER[joinLetter] : undefined;
+    if (joinChannel) {
+      return createDefaultProjectAst(inTs, outTs, joinChannel, null);
+    }
+    return createDefaultProjectAst(inTs, outTs, fallbackChannels[0] ?? 'front', fallbackChannels[1] ?? null);
+  }
+
   private resolveCreationSpec(input: ReturnType<typeof CreateExportJobSchema.parse>) {
     const spec: StoredSpec = {
       day: input.day,
@@ -172,9 +215,11 @@ export class ExportsService implements OnModuleInit {
       spec.day = spec.day ?? proj.date ?? undefined;
       spec.project = proj.project;
     }
+    const span = !spec.day && input.clip_ids?.length ? this.lookupClipsSpan(input.clip_ids) : null;
+    if (span) spec.day = span.day;
     const title = input.title ?? proj?.title ?? null;
-    const inTs = input.in_ts ?? input.clip_start ?? proj?.in_ts ?? null;
-    const outTs = input.out_ts ?? input.clip_end ?? proj?.out_ts ?? null;
+    const inTs = input.in_ts ?? input.clip_start ?? proj?.in_ts ?? span?.minTs ?? null;
+    const outTs = input.out_ts ?? input.clip_end ?? proj?.out_ts ?? span?.maxEndTs ?? null;
     const clipIds =
       input.clip_ids && input.clip_ids.length > 0
         ? input.clip_ids
@@ -215,14 +260,16 @@ export class ExportsService implements OnModuleInit {
 
   private resolveSource(row: ExportJobRow, availableEncoders: ReadonlySet<string>): ResolvedExportSource {
     const spec = row.spec_json ? (JSON.parse(row.spec_json) as StoredSpec) : {};
-    const day = spec.day ?? this.archive.listAllDayKeys()[0];
+    const parsedIds = parseClipIds(row.clip_ids);
+    const span = !spec.day && parsedIds.length > 0 ? this.lookupClipsSpan(parsedIds) : null;
+    const day = spec.day ?? span?.day ?? this.archive.listAllDayKeys()[0];
     if (!day) throw new Error('No archived footage found for export');
     const detail = this.archive.getDayDetail(day);
     const dayRows = this.archive.getAllDayRows(day);
     const first = detail.captures[0];
-    const inTs = row.clip_start ?? first?.key_ts ?? 0;
-    const outTs = row.clip_end ?? Math.max(inTs + 10, (first?.key_ts ?? inTs) + (first?.duration_s ?? 60));
-    const project = spec.project ?? createDefaultProjectAst(inTs, outTs, first?.channels[0] ?? 'front', first?.channels[1] ?? null);
+    const inTs = row.clip_start ?? span?.minTs ?? first?.key_ts ?? 0;
+    const outTs = row.clip_end ?? span?.maxEndTs ?? Math.max(inTs + 10, (first?.key_ts ?? inTs) + (first?.duration_s ?? 60));
+    const project = spec.project ?? this.defaultProjectForLegacyType(row.type, inTs, outTs, first?.channels ?? []);
 
     return {
       jobId: row.id,

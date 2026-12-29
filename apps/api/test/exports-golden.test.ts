@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createDefaultProjectAst } from '@viofosync/shared';
 import { selectVideoEncoderArgs } from '../src/exports/encoder-probe.service.js';
+import { compileSegments } from '../src/exports/export-runner.js';
 import {
   buildSha256SumsManifest,
   buildSrtSubtitles,
@@ -146,6 +147,58 @@ describe('evidence bundle SRT, CSV, SHA-256 & PKZIP', () => {
       expect(zipBuf.includes(Buffer.from('SHA256SUMS.txt'))).toBe(true);
       expect(zipBuf.includes(Buffer.from('video.mp4'))).toBe(true);
       expect(zipBuf.readUInt32LE(zipBuf.length - 22)).toBe(0x06054b50); // EOCD signature
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('multi-capture spanning segment compilation', () => {
+  it('splits a 1030..1090 segment across two 60s captures totaling 60s', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'viofo-span-test-'));
+    try {
+      const f1 = path.join(dir, 'cap1.mp4');
+      const f2 = path.join(dir, 'cap2.mp4');
+      fs.writeFileSync(f1, 'a');
+      fs.writeFileSync(f2, 'b');
+      const ast = createDefaultProjectAst(1030, 1090, 'front', null);
+      const slotBase = {
+        basename: 'clip.mp4',
+        camera: 'F',
+        channel: 'front' as const,
+        duration_s: 60,
+        size_bytes: 1,
+        event_kind: 'normal' as const,
+        locked: false,
+        has_gpx: false,
+        has_thumb: false,
+        has_filmstrip: false,
+        has_proxy: false,
+        has_waveform: false,
+        anomalies: [],
+      };
+      const compiled = await compileSegments(null, {
+        jobId: 1,
+        preset: 'mp4_h264',
+        encoderPref: 'software',
+        inTs: 1030,
+        outTs: 1090,
+        project: ast,
+        captures: [
+          { key_ts: 1060, kind: 'normal', duration_s: 60, channels: ['front'], anomalies: [], slots: { front: { ...slotBase, id: 2, timestamp: 1060 } } },
+          { key_ts: 1000, kind: 'normal', duration_s: 60, channels: ['front'], anomalies: [], slots: { front: { ...slotBase, id: 1, timestamp: 1000 } } },
+        ],
+        clipPathById: new Map([[1, f1], [2, f2]]),
+        gpsPoints: [],
+        anomalies: [],
+        availableEncoders: new Set(['libx264']),
+      });
+      expect(compiled.segments).toHaveLength(2);
+      expect(compiled.segments[0].durationS).toBe(30);
+      expect(compiled.segments[0].pieces[0].offsetS).toBe(30);
+      expect(compiled.segments[1].durationS).toBe(30);
+      expect(compiled.segments[1].pieces[0].offsetS).toBe(0);
+      expect(compiled.totalDurationS).toBe(60);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
