@@ -183,5 +183,20 @@ describe('Archive 2.0, DeriveService (real FFmpeg), Journeys & Global Search', (
       headers: { cookie },
     });
     expect(bySpeed.json().total_journeys).toBeGreaterThanOrEqual(1);
+
+    // Flat-grouped clip (group_name = null) stays visible under from/to date filters
+    const flatDay = archive.listDaysDetailed({ from: '2026-03-15', to: '2026-03-15' });
+    expect(flatDay.days.some((d) => d.day === '2026-03-15')).toBe(true);
+    const allRows = archive.getAllDayRows('2026-03-15');
+    expect(allRows.length).toBeGreaterThanOrEqual(1);
+    const db = activeApp.get(ArchiveService)['db'].sqlite;
+    db.prepare('UPDATE clip_index SET group_name = NULL WHERE id = ?').run(clip1.id);
+    const withNullGroup = archive.listDaysDetailed({ from: '2026-03-15', to: '2026-03-15' });
+    expect(withNullGroup.days[0].clip_count).toBe(4);
+    expect(archive.deleteClips([clip1.id], true).deleted).toBe(1);
+    expect(fs.existsSync(derive.thumbPath(clip1.id))).toBe(false);
+    expect(fs.existsSync(derive.proxyPath(clip1.id))).toBe(false);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM derive_queue WHERE clip_id = ?').get(clip1.id)).toEqual({ n: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM clip_waveforms WHERE clip_id = ?').get(clip1.id)).toEqual({ n: 0 });
   });
 });

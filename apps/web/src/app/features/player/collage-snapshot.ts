@@ -1,5 +1,30 @@
-import type { CameraChannel, CollageLayoutId } from '@viofosync/shared';
-import type { MirrorMap } from './multicam-sync';
+import type { ArchiveCaptureGroupDto, ArchiveClipSlotDto, CameraChannel, CollageLayoutId } from '@viofosync/shared';
+import { resolveVideoSrc, type MirrorMap } from './multicam-sync';
+
+export function sortSlotsWithOverride(
+  cap: ArchiveCaptureGroupDto | null,
+  override: CameraChannel | null,
+): ArchiveClipSlotDto[] {
+  if (!cap) return [];
+  const list = Object.values(cap.slots).filter((s): s is ArchiveClipSlotDto => Boolean(s));
+  if (!override) return list;
+  const idx = list.findIndex((s) => s.channel === override);
+  if (idx > 0) {
+    const [picked] = list.splice(idx, 1);
+    list.unshift(picked);
+  }
+  return list;
+}
+
+export function nextCaptureUrls(
+  next: ArchiveCaptureGroupDto | null,
+  builtIds: ReadonlySet<number>,
+): string[] {
+  if (!next) return [];
+  return Object.values(next.slots)
+    .filter((s): s is ArchiveClipSlotDto => Boolean(s))
+    .map((s) => resolveVideoSrc(s.id, s.has_proxy || builtIds.has(s.id)));
+}
 
 export const COLLAGE_GRID_CLASSES: Record<CollageLayoutId, string> = {
   hero_split: 'grid grid-cols-2 gap-1',
@@ -18,6 +43,25 @@ export function collageCellClass(layout: CollageLayoutId, index: number): string
     return `absolute ${corner} right-2 w-1/4 aspect-video border border-white/40 rounded z-10 cursor-pointer`;
   }
   return 'aspect-video';
+}
+
+export function restoreVideosAfterTierSwitch(
+  videos: readonly HTMLVideoElement[],
+  applyRestore: () => void,
+): void {
+  if (videos.length === 0 || videos.every((v) => v.readyState >= 1)) {
+    applyRestore();
+    return;
+  }
+  let remaining = videos.length;
+  const onMeta = () => {
+    remaining -= 1;
+    if (remaining <= 0) applyRestore();
+  };
+  for (const v of videos) {
+    if (v.readyState >= 1) onMeta();
+    else v.addEventListener('loadedmetadata', onMeta, { once: true });
+  }
 }
 
 export function downloadCollageSnapshot(

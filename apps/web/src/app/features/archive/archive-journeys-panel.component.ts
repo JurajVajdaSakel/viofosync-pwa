@@ -47,26 +47,43 @@ export class ArchiveJourneysPanelComponent {
     });
   }
 
+  private async geocodeOne(lat: number, lon: number) {
+    return firstValueFrom(
+      this.http.get<{ label: string | null; kind: ArchiveJourneyDto['start_place_kind'] }>('/api/archive/geocode', {
+        params: { lat: String(lat), lon: String(lon) },
+      }),
+    );
+  }
+
+  private async tryGeocodeEndpoint(
+    j: ArchiveJourneyDto,
+    which: 'start' | 'end',
+  ): Promise<boolean> {
+    const labelKey = which === 'start' ? 'start_label' : 'end_label';
+    const kindKey = which === 'start' ? 'start_place_kind' : 'end_place_kind';
+    if (j[labelKey] || j[kindKey] !== null) return false;
+    const lat = which === 'start' ? j.start_lat : j.end_lat;
+    const lon = which === 'start' ? j.start_lon : j.end_lon;
+    try {
+      const res = await this.geocodeOne(lat, lon);
+      if (!res.label) return false;
+      j[labelKey] = res.label;
+      j[kindKey] = res.kind;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private async resolveMissingLabels(list: readonly ArchiveJourneyDto[]): Promise<void> {
+    const dayKey = list[0]?.day;
     let changed = false;
     const next = list.map((j) => ({ ...j }));
     for (const j of next.slice(0, 6)) {
-      if (j.start_label || j.start_place_kind !== null) continue;
-      try {
-        const res = await firstValueFrom(
-          this.http.get<{ label: string | null; kind: ArchiveJourneyDto['start_place_kind'] }>('/api/archive/geocode', {
-            params: { lat: String(j.start_lat), lon: String(j.start_lon) },
-          }),
-        );
-        if (res.label) {
-          j.start_label = res.label;
-          j.start_place_kind = res.kind;
-          changed = true;
-        }
-      } catch {
-        // Offline or rate-limited; keep coordinate fallback.
-      }
+      const s = await this.tryGeocodeEndpoint(j, 'start');
+      const e = await this.tryGeocodeEndpoint(j, 'end');
+      changed = changed || s || e;
     }
-    if (changed) this.labelsUpdated.emit(next);
+    if (changed && this.journeys()[0]?.day === dayKey) this.labelsUpdated.emit(next);
   }
 }

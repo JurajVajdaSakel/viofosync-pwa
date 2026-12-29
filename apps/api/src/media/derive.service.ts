@@ -364,6 +364,36 @@ export class DeriveService implements OnModuleInit, OnModuleDestroy {
     ]);
   }
 
+  private async deriveOneItem(
+    r: { clip_id: number; path: string; camera: string },
+    snap: { DERIVE_THUMBS_EAGER: boolean; DERIVE_FILMSTRIPS_EAGER: boolean; DERIVE_PROXIES_EAGER: boolean },
+  ): Promise<void> {
+    if (!fs.existsSync(r.path)) return;
+    await this.ensureDuration(r.clip_id, r.path);
+    if (snap.DERIVE_THUMBS_EAGER) await this.ensureThumb(r.clip_id, r.path);
+    if (snap.DERIVE_FILMSTRIPS_EAGER) await this.ensureFilmstrip(r.clip_id, r.path);
+    if (snap.DERIVE_PROXIES_EAGER) await this.ensureScrubProxy(r.clip_id, r.path);
+    if (isGpsCamera(r.camera)) await this.ensureWaveform(r.clip_id, r.path);
+  }
+
+  private async processQueueRow(
+    r: { clip_id: number; path: string; camera: string },
+    snap: { DERIVE_THUMBS_EAGER: boolean; DERIVE_FILMSTRIPS_EAGER: boolean; DERIVE_PROXIES_EAGER: boolean },
+  ): Promise<void> {
+    const now = Math.floor(Date.now() / 1000);
+    this.db.sqlite.prepare("UPDATE derive_queue SET state = 'running', updated_at = ? WHERE clip_id = ?").run(now, r.clip_id);
+    try {
+      await this.deriveOneItem(r, snap);
+      this.db.sqlite
+        .prepare("UPDATE derive_queue SET state = 'done', updated_at = ? WHERE clip_id = ?")
+        .run(Math.floor(Date.now() / 1000), r.clip_id);
+    } catch (err) {
+      this.db.sqlite
+        .prepare("UPDATE derive_queue SET state = 'failed', attempts = attempts + 1, last_error = ?, updated_at = ? WHERE clip_id = ?")
+        .run(err instanceof Error ? err.message : String(err), Math.floor(Date.now() / 1000), r.clip_id);
+    }
+  }
+
   async drainQueue(maxItems = 5): Promise<number> {
     if (this.draining || this.stopped) return 0;
     this.draining = true;
@@ -383,23 +413,8 @@ export class DeriveService implements OnModuleInit, OnModuleDestroy {
 
       for (const r of rows) {
         if (this.stopped) break;
-        const now = Math.floor(Date.now() / 1000);
-        this.db.sqlite.prepare("UPDATE derive_queue SET state = 'running', updated_at = ? WHERE clip_id = ?").run(now, r.clip_id);
-        try {
-          if (fs.existsSync(r.path)) {
-            await this.ensureDuration(r.clip_id, r.path);
-            if (snap.DERIVE_THUMBS_EAGER) await this.ensureThumb(r.clip_id, r.path);
-            if (snap.DERIVE_FILMSTRIPS_EAGER) await this.ensureFilmstrip(r.clip_id, r.path);
-            if (snap.DERIVE_PROXIES_EAGER) await this.ensureScrubProxy(r.clip_id, r.path);
-            if (isGpsCamera(r.camera)) await this.ensureWaveform(r.clip_id, r.path);
-          }
-          this.db.sqlite.prepare("UPDATE derive_queue SET state = 'done', updated_at = ? WHERE clip_id = ?").run(Math.floor(Date.now() / 1000), r.clip_id);
-          processed += 1;
-        } catch (err) {
-          this.db.sqlite
-            .prepare("UPDATE derive_queue SET state = 'failed', attempts = attempts + 1, last_error = ?, updated_at = ? WHERE clip_id = ?")
-            .run(err instanceof Error ? err.message : String(err), Math.floor(Date.now() / 1000), r.clip_id);
-        }
+        await this.processQueueRow(r, snap);
+        processed += 1;
       }
     } finally {
       this.draining = false;

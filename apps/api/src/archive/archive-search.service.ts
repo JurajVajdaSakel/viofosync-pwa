@@ -57,6 +57,17 @@ function matchesCaptureFilter(
   return Object.values(cap.slots).some((s) => s?.basename.toLowerCase().includes(ctx.qLower));
 }
 
+function matchJourney(
+  j: ArchiveJourneyDto,
+  ctx: SearchContext,
+): { label: string | null; maxSpeed: number } | null {
+  if (ctx.minSpeedMps > 0 && j.max_speed_mps < ctx.minSpeedMps) return null;
+  if (ctx.anomaly && j.anomaly_count === 0) return null;
+  const hitLabel = journeyMatchesText(j, ctx);
+  if (ctx.qLower && !hitLabel) return null;
+  return { label: hitLabel ?? j.start_label ?? j.end_label, maxSpeed: j.max_speed_mps };
+}
+
 function collectDayMatches(
   day: string,
   detail: ReturnType<ArchiveService['getDayDetail']>,
@@ -66,12 +77,9 @@ function collectDayMatches(
 ): void {
   const matchedJourneyKeys = new Map<number, { label: string | null; maxSpeed: number }>();
   for (const j of detail.journeys) {
-    if (ctx.minSpeedMps > 0 && j.max_speed_mps < ctx.minSpeedMps) continue;
-    if (ctx.anomaly && j.anomaly_count === 0) continue;
-    const hitLabel = journeyMatchesText(j, ctx);
-    if (ctx.qLower && !hitLabel) continue;
+    const meta = matchJourney(j, ctx);
+    if (!meta) continue;
     if (journeys.length < ctx.limit) journeys.push(j);
-    const meta = { label: hitLabel ?? j.start_label ?? j.end_label, maxSpeed: j.max_speed_mps };
     for (const ck of j.capture_keys) matchedJourneyKeys.set(ck, meta);
   }
   for (const cap of detail.captures) {

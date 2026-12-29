@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Inject, Injectable } from '@nestjs/common';
 import { parseClipIds, type StorageUsageDto } from '@viofosync/shared';
+import { purgeClipArtifactsAndRows } from '../common/clip-cleanup.js';
 import { SettingsService } from '../config/settings.service.js';
 import { DbService } from '../db/db.service.js';
 
@@ -32,15 +33,8 @@ export class StorageService {
     return protectRo && (clip.event_type === 'ro' || clip.path.includes('/RO/'));
   }
 
-  private removeClipFilesAndIndex(clip: RetentionClipRow, removeGpx: boolean): boolean {
-    try {
-      if (fs.existsSync(clip.path)) fs.unlinkSync(clip.path);
-      if (removeGpx && fs.existsSync(`${clip.path}.gpx`)) fs.unlinkSync(`${clip.path}.gpx`);
-    } catch {
-      return false;
-    }
-    this.db.sqlite.prepare('DELETE FROM clip_index WHERE id = ?').run(clip.id);
-    return true;
+  private removeClipFilesAndIndex(clip: RetentionClipRow): boolean {
+    return purgeClipArtifactsAndRows(this.db.sqlite, this.settings.get().recordings, clip.id, clip.path);
   }
 
   invalidateCache(): void {
@@ -145,6 +139,21 @@ export class StorageService {
     return diskPct > 0 && totalBytes > 0 && (100 * curUsed) / totalBytes > diskPct;
   }
 
+  private tryEvictCandidate(
+    c: RetentionClipRow,
+    protectIds: Set<number>,
+    protectRo: boolean,
+    cutoffSec: number,
+    diskPct: number,
+    curUsed: number,
+    totalBytes: number,
+    dryRun: boolean,
+  ): number {
+    if (this.isProtectedClip(c, protectIds, protectRo)) return 0;
+    if (!this.shouldEvictClip(c, cutoffSec, diskPct, curUsed, totalBytes)) return 0;
+    return dryRun || this.removeClipFilesAndIndex(c) ? 1 : 0;
+  }
+
   sweepRetention(opts?: { protectIds?: Set<number>; dryRun?: boolean }): number {
     const snap = this.settings.get();
     const maxDays = snap.RETENTION_MAX_DAYS || 0;
@@ -162,9 +171,10 @@ export class StorageService {
     let deleted = 0;
 
     for (const c of candidates) {
-      if (this.isProtectedClip(c, protectIds, snap.RETENTION_PROTECT_RO)) continue;
-      if (!this.shouldEvictClip(c, cutoffSec, diskPct, curUsed, usage.total_bytes)) continue;
-      if (!opts?.dryRun && !this.removeClipFilesAndIndex(c, true)) continue;
+      const evicted = this.tryEvictCandidate(
+        c, protectIds, snap.RETENTION_PROTECT_RO, cutoffSec, diskPct, curUsed, usage.total_bytes, Boolean(opts?.dryRun),
+      );
+      if (!evicted) continue;
       curUsed = Math.max(0, curUsed - (c.size_bytes ?? 0));
       deleted += 1;
     }
@@ -197,7 +207,7 @@ export class StorageService {
     if ((100 * projectedBytes) / usage.total_bytes > diskPct) return false;
 
     for (const c of toDelete) {
-      this.removeClipFilesAndIndex(c, false);
+      this.removeClipFilesAndIndex(c);
     }
     this.invalidateCache();
     return true;

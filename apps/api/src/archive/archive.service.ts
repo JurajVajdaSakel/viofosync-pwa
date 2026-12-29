@@ -17,6 +17,7 @@ import {
   type CameraChannel,
   type ClipAnomalyDto,
 } from '@viofosync/shared';
+import { purgeClipArtifactsAndRows } from '../common/clip-cleanup.js';
 import { SettingsService } from '../config/settings.service.js';
 import { DbService } from '../db/db.service.js';
 import { GeocodeService } from '../gps/geocode.service.js';
@@ -30,6 +31,7 @@ const SKIP_DIRS = new Set(['.thumbs', '.filmstrips', '.exports', '.triage', '.pr
 const STAGING_DIRNAME = '.import-staging';
 const FALLBACK_DEFAULT_S = 60;
 const FALLBACK_MAX_S = 300;
+const SQL_DAY_EXPR = "substr(COALESCE(group_name, date(timestamp, 'unixepoch', 'localtime')), 1, 10)";
 
 interface ClipRow {
   id: number;
@@ -77,6 +79,20 @@ function eventKindOf(row: ClipRow): ArchiveEventKind {
   return parsed?.eventType === 'event' ? 'event' : parsed?.eventType === 'parking' ? 'parking' : 'normal';
 }
 
+function assignChannelDurations(list: readonly ClipRow[], out: Map<number, number>): void {
+  const sorted = [...list].sort((a, b) => a.timestamp - b.timestamp);
+  for (let i = 0; i < sorted.length; i++) {
+    const r = sorted[i];
+    if (r.duration_s && r.duration_s > 0) {
+      out.set(r.id, r.duration_s);
+      continue;
+    }
+    const next = sorted[i + 1];
+    const gap = next ? next.timestamp - r.timestamp : FALLBACK_DEFAULT_S;
+    out.set(r.id, gap > 0 && gap <= FALLBACK_MAX_S ? gap : FALLBACK_DEFAULT_S);
+  }
+}
+
 function computeFallbackDurations(rows: readonly ClipRow[]): Map<number, number> {
   const byChannel = new Map<string, ClipRow[]>();
   for (const r of rows) {
@@ -86,19 +102,7 @@ function computeFallbackDurations(rows: readonly ClipRow[]): Map<number, number>
     byChannel.set(ch, list);
   }
   const durations = new Map<number, number>();
-  for (const list of byChannel.values()) {
-    const sorted = [...list].sort((a, b) => a.timestamp - b.timestamp);
-    for (let i = 0; i < sorted.length; i++) {
-      const r = sorted[i];
-      if (r.duration_s && r.duration_s > 0) {
-        durations.set(r.id, r.duration_s);
-        continue;
-      }
-      const next = sorted[i + 1];
-      const gap = next ? next.timestamp - r.timestamp : FALLBACK_DEFAULT_S;
-      durations.set(r.id, gap > 0 && gap <= FALLBACK_MAX_S ? gap : FALLBACK_DEFAULT_S);
-    }
-  }
+  for (const list of byChannel.values()) assignChannelDurations(list, durations);
   return durations;
 }
 
@@ -300,8 +304,8 @@ export class ArchiveService implements OnModuleInit {
         `SELECT
           COUNT(*) AS clip_count,
           COALESCE(SUM(size_bytes), 0) AS total_bytes,
-          COUNT(DISTINCT substr(COALESCE(group_name, date(timestamp, 'unixepoch', 'localtime')), 1, 10)) AS day_count,
-          MAX(substr(COALESCE(group_name, date(timestamp, 'unixepoch', 'localtime')), 1, 10)) AS latest_day
+          COUNT(DISTINCT ${SQL_DAY_EXPR}) AS day_count,
+          MAX(${SQL_DAY_EXPR}) AS latest_day
          FROM clip_index`,
       )
       .get() as { clip_count: number; total_bytes: number; day_count: number; latest_day: string | null };
@@ -353,11 +357,11 @@ export class ArchiveService implements OnModuleInit {
     const where: string[] = [];
     const params: unknown[] = [];
     if (filters.from) {
-      where.push("substr(COALESCE(group_name, ''), 1, 10) >= ?");
+      where.push(`${SQL_DAY_EXPR} >= ?`);
       params.push(filters.from);
     }
     if (filters.to) {
-      where.push("substr(COALESCE(group_name, ''), 1, 10) <= ?");
+      where.push(`${SQL_DAY_EXPR} <= ?`);
       params.push(filters.to);
     }
     if (filters.cameraId) {
@@ -419,7 +423,7 @@ export class ArchiveService implements OnModuleInit {
 
   getAllDayRows(day: string): ClipRow[] {
     return this.db.sqlite
-      .prepare("SELECT * FROM clip_index WHERE substr(COALESCE(group_name, date(timestamp, 'unixepoch', 'localtime')), 1, 10) = ? ORDER BY timestamp ASC")
+      .prepare(`SELECT * FROM clip_index WHERE ${SQL_DAY_EXPR} = ? ORDER BY timestamp ASC`)
       .all(day) as ClipRow[];
   }
 
@@ -496,9 +500,7 @@ export class ArchiveService implements OnModuleInit {
 
   listAllDayKeys(): string[] {
     const rows = this.db.sqlite
-      .prepare(
-        "SELECT DISTINCT substr(COALESCE(group_name, date(timestamp, 'unixepoch', 'localtime')), 1, 10) AS d FROM clip_index ORDER BY d DESC",
-      )
+      .prepare(`SELECT DISTINCT ${SQL_DAY_EXPR} AS d FROM clip_index ORDER BY d DESC`)
       .all() as Array<{ d: string }>;
     return rows.map((r) => r.d).filter(Boolean);
   }
@@ -517,6 +519,7 @@ export class ArchiveService implements OnModuleInit {
       'SELECT * FROM clip_index WHERE id IN (SELECT value FROM json_each(?))',
       clipIds.map(String),
     );
+    const root = this.settings.get().recordings;
     let deleted = 0;
     let refused = 0;
     for (const r of rows) {
@@ -524,25 +527,9 @@ export class ArchiveService implements OnModuleInit {
         refused += 1;
         continue;
       }
-      for (const f of [
-        r.path,
-        `${r.path}.gpx`,
-        this.derive.thumbPath(r.id),
-        this.derive.filmstripImagePath(r.id),
-        this.derive.filmstripMetaPath(r.id),
-        this.derive.waveformPath(r.id),
-        this.derive.proxyPath(r.id),
-      ]) {
-        try {
-          if (fs.existsSync(f)) fs.unlinkSync(f);
-        } catch {
-          // Ignore
-        }
+      if (purgeClipArtifactsAndRows(this.db.sqlite, root, r.id, r.path)) {
+        deleted += 1;
       }
-      this.db.sqlite.prepare('DELETE FROM clip_anomalies WHERE clip_id = ?').run(r.id);
-      this.db.sqlite.prepare('DELETE FROM clip_waveforms WHERE clip_id = ?').run(r.id);
-      this.db.sqlite.prepare('DELETE FROM clip_index WHERE id = ?').run(r.id);
-      deleted += 1;
     }
     return { deleted, refused };
   }

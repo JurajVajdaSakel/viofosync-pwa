@@ -87,52 +87,64 @@ function summarizeStop(points: readonly GpsPoint[], startTs: number, endTs: numb
   return { startTs, endTs, lat, lon, durationS: endTs - startTs };
 }
 
+interface StopState {
+  stationary: boolean;
+  anchor: GpsPoint;
+  candStart: number;
+  candPts: GpsPoint[];
+  confEnd: number;
+  depStart: number | null;
+}
+
+function resetCandidate(state: StopState, p: GpsPoint): void {
+  state.stationary = false;
+  state.anchor = p;
+  state.candStart = p.ts;
+  state.candPts = [p];
+  state.depStart = null;
+}
+
+function stepStopState(state: StopState, p: GpsPoint, stops: DetectedStop[]): void {
+  const inside = haversineMeters(state.anchor.lat, state.anchor.lon, p.lat, p.lon) <= STOP_RADIUS_M;
+  if (!state.stationary) {
+    if (!inside) {
+      resetCandidate(state, p);
+      return;
+    }
+    state.candPts.push(p);
+    if (p.ts - state.candStart >= MIN_STOP_DURATION_S) {
+      state.stationary = true;
+      state.confEnd = p.ts;
+      state.depStart = null;
+    }
+    return;
+  }
+  if (inside) {
+    state.candPts.push(p);
+    state.confEnd = p.ts;
+    state.depStart = null;
+    return;
+  }
+  state.depStart ??= p.ts;
+  if (p.ts - state.depStart >= MIN_DEPARTURE_DURATION_S) {
+    stops.push(summarizeStop(state.candPts, state.candStart, state.confEnd));
+    resetCandidate(state, p);
+  }
+}
+
 export function detectStops(points: readonly GpsPoint[]): DetectedStop[] {
   if (points.length < 2) return [];
   const stops: DetectedStop[] = [];
-  let stationary = false;
-  let anchor = points[0];
-  let candStart = points[0].ts;
-  let candPts: GpsPoint[] = [points[0]];
-  let confEnd = points[0].ts;
-  let depStart: number | null = null;
-
-  for (let i = 1; i < points.length; i++) {
-    const p = points[i];
-    const inside = haversineMeters(anchor.lat, anchor.lon, p.lat, p.lon) <= STOP_RADIUS_M;
-    if (!stationary) {
-      if (!inside) {
-        anchor = p;
-        candStart = p.ts;
-        candPts = [p];
-      } else {
-        candPts.push(p);
-        if (p.ts - candStart >= MIN_STOP_DURATION_S) {
-          stationary = true;
-          confEnd = p.ts;
-          depStart = null;
-        }
-      }
-      continue;
-    }
-
-    if (inside) {
-      candPts.push(p);
-      confEnd = p.ts;
-      depStart = null;
-    } else {
-      depStart ??= p.ts;
-      if (p.ts - depStart >= MIN_DEPARTURE_DURATION_S) {
-        stops.push(summarizeStop(candPts, candStart, confEnd));
-        stationary = false;
-        anchor = p;
-        candStart = p.ts;
-        candPts = [p];
-        depStart = null;
-      }
-    }
-  }
-  if (stationary) stops.push(summarizeStop(candPts, candStart, confEnd));
+  const state: StopState = {
+    stationary: false,
+    anchor: points[0],
+    candStart: points[0].ts,
+    candPts: [points[0]],
+    confEnd: points[0].ts,
+    depStart: null,
+  };
+  for (let i = 1; i < points.length; i++) stepStopState(state, points[i], stops);
+  if (state.stationary) stops.push(summarizeStop(state.candPts, state.candStart, state.confEnd));
   return stops;
 }
 

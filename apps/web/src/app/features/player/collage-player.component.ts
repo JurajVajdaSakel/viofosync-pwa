@@ -13,24 +13,27 @@ import {
   output,
   signal,
 } from '@angular/core';
-import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
-import { ButtonModule } from 'primeng/button';
-import { TagModule } from 'primeng/tag';
-import type {
-  ArchiveCaptureGroupDto,
-  ArchiveJourneyDto,
-  ArchiveStopDto,
-  CameraChannel,
-  ClipAnomalyDto,
-  CollageLayoutId,
+import {
+  type ArchiveCaptureGroupDto,
+  type ArchiveClipSlotDto,
+  type ArchiveJourneyDto,
+  type ArchiveStopDto,
+  type CameraChannel,
+  type ClipAnomalyDto,
+  type CollageLayoutId,
 } from '@viofosync/shared';
 import { JourneyMapComponent } from '../archive/journey-map.component';
+import { CollageCellOverlayComponent } from './collage-cell-overlay.component';
 import {
   COLLAGE_GRID_CLASSES,
   collageCellClass,
   downloadCollageSnapshot,
+  nextCaptureUrls,
+  restoreVideosAfterTierSwitch,
+  sortSlotsWithOverride,
 } from './collage-snapshot';
+import { CollageToolbarComponent } from './collage-toolbar.component';
 import { CollageTransportComponent } from './collage-transport.component';
 import {
   MultiCamSyncController,
@@ -40,102 +43,59 @@ import {
   type MirrorMap,
 } from './multicam-sync';
 
-const LAYOUT_OPTIONS: ReadonlyArray<{ id: CollageLayoutId; label: string; icon: string }> = [
-  { id: 'hero_split', label: 'Hero + Split', icon: 'pi pi-th-large' },
-  { id: 'cinema_asymmetric', label: 'Cinema', icon: 'pi pi-table' },
-  { id: 'quad_map', label: 'Quad + Map', icon: 'pi pi-map' },
-  { id: 'dual_pip', label: 'Dual PiP', icon: 'pi pi-clone' },
-  { id: 'vertical_9_16', label: '9:16 Stack', icon: 'pi pi-mobile' },
-];
-
 @Component({
   selector: 'vs-collage-player',
-  imports: [RouterLink, ButtonModule, TagModule, JourneyMapComponent, CollageTransportComponent],
+  imports: [JourneyMapComponent, CollageCellOverlayComponent, CollageToolbarComponent, CollageTransportComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="vs-card p-3 flex flex-col gap-3">
-      <!-- Layout & control toolbar -->
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-1">
-          @for (opt of layoutOptions; track opt.id) {
-            <p-button
-              [label]="opt.label"
-              [icon]="opt.icon"
-              size="small"
-              [severity]="layout() === opt.id ? 'primary' : 'secondary'"
-              (onClick)="layout.set(opt.id)"
-            />
-          }
-        </div>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <p-tag [severity]="activeTier() === 'proxy' ? 'info' : 'success'" [value]="activeTier() === 'proxy' ? '540p Proxy' : '4K Original'" />
-          <p-button
-            [label]="loupeOn() ? 'Loupe On' : 'Loupe 4x'"
-            icon="pi pi-search-plus"
-            size="small"
-            [severity]="loupeOn() ? 'primary' : 'secondary'"
-            (onClick)="toggleLoupe()"
-          />
-          <p-button label="Snapshot" icon="pi pi-camera" size="small" severity="secondary" (onClick)="takeSnapshot()" />
-          @if (primaryClipId(); as pid) {
-            <p-button label="Build Proxy" size="small" severity="secondary" [loading]="buildingProxy()" (onClick)="buildProxy(pid)" />
-            <a
-              routerLink="/editor"
-              [queryParams]="{ day: day(), ts: capture()?.key_ts }"
-              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--vs-border)] text-xs hover:bg-[var(--vs-surface-alt)]"
-            >
-              <i class="pi pi-sliders-h"></i>
-              <span>Edit</span>
-            </a>
-          }
-        </div>
-      </div>
+      <vs-collage-toolbar
+        [layout]="layout()"
+        [activeTier]="activeTier()"
+        [hasProxy]="hasAnyProxy()"
+        [loupeOn]="loupeOn()"
+        [primaryClipId]="primaryClipId()"
+        [buildingProxy]="buildingProxy()"
+        [day]="day()"
+        [captureKeyTs]="capture()?.key_ts ?? null"
+        (layoutChange)="layout.set($event)"
+        (tierToggle)="toggleProxyTier()"
+        (loupeToggle)="toggleLoupe()"
+        (snapshot)="takeSnapshot()"
+        (buildProxy)="buildProxy($event)"
+      />
 
-      <!-- Collage stage -->
       @if (capture(); as cap) {
         <div class="relative rounded-lg overflow-hidden bg-black" [class]="gridClass()">
           @for (slot of visibleSlots(); track slot.channel; let i = $index) {
             <div
               class="relative overflow-hidden bg-black min-h-[160px]"
-              [class]="cellClass(i, slot.channel)"
+              [class]="cellClass(i)"
               (pointermove)="onPointerMove($event, slot.channel)"
               (pointerleave)="loupeChannel.set(null)"
-              (click)="layout() === 'dual_pip' && i > 0 ? promoteChannel(slot.channel) : null"
+              (click)="onCellClick(slot.channel, i)"
             >
               <video
                 #videoEl
                 [attr.data-channel]="slot.channel"
-                [src]="slotSrc(slot.id)"
+                [src]="slotSrc(slot)"
                 [muted]="slot.channel !== masterChannel()"
                 playsinline
                 preload="metadata"
                 class="w-full h-full object-contain"
                 [style.transform]="videoTransform(slot.channel)"
                 [style.filter]="videoFilter()"
-                (timeupdate)="slot.channel === masterChannel() ? onMasterTime($event) : null"
+                (timeupdate)="onVideoTime($event, slot.channel)"
                 (ended)="slot.channel === masterChannel() ? onMasterEnded() : null"
               ></video>
-              <div class="absolute top-2 left-2 flex items-center gap-1">
-                <span class="px-1.5 py-0.5 rounded bg-black/70 text-white text-[10px] font-medium uppercase">
-                  {{ slot.channel }}
-                </span>
-                <button
-                  type="button"
-                  (click)="$event.stopPropagation(); toggleMirror(slot.channel)"
-                  class="px-1.5 py-0.5 rounded text-[10px] cursor-pointer"
-                  [class]="mirrors()[slot.channel] ? 'bg-sky-500 text-white' : 'bg-black/60 text-white/80 hover:bg-black/80'"
-                  [attr.aria-label]="'Mirror ' + slot.channel"
-                >
-                  Flip
-                </button>
-              </div>
-              @if (loupeOn() && loupeChannel() === slot.channel) {
-                <div
-                  class="pointer-events-none absolute w-28 h-28 rounded-full border-2 border-sky-400 shadow-lg"
-                  [style.left.px]="loupePos().x - 56"
-                  [style.top.px]="loupePos().y - 56"
-                ></div>
-              }
+              <vs-collage-cell-overlay
+                [channel]="slot.channel"
+                [mirrored]="!!mirrors()[slot.channel]"
+                [showLoupe]="loupeOn() && loupeChannel() === slot.channel"
+                [loupeX]="loupePos().x"
+                [loupeY]="loupePos().y"
+                (mirrorToggle)="toggleMirror(slot.channel)"
+              />
             </div>
           }
 
@@ -189,8 +149,6 @@ export class CollagePlayerComponent implements OnDestroy {
 
   @ViewChildren('videoEl') videoEls?: QueryList<ElementRef<HTMLVideoElement>>;
 
-  readonly layoutOptions = LAYOUT_OPTIONS;
-
   readonly layout = signal<CollageLayoutId>('hero_split');
   readonly mainOverride = signal<CameraChannel | null>(null);
   readonly mirrors = signal<MirrorMap>(loadMirrorPrefs());
@@ -204,21 +162,12 @@ export class CollagePlayerComponent implements OnDestroy {
   readonly brightness = signal(1);
   readonly buildingProxy = signal(false);
   readonly useProxy = signal(true);
+  readonly proxyBuiltIds = signal<ReadonlySet<number>>(new Set());
 
-  readonly visibleSlots = computed(() => {
-    const cap = this.capture();
-    if (!cap) return [];
-    const list = Object.values(cap.slots).filter((s): s is NonNullable<typeof s> => Boolean(s));
-    const override = this.mainOverride();
-    if (override) {
-      const idx = list.findIndex((s) => s.channel === override);
-      if (idx > 0) {
-        const [picked] = list.splice(idx, 1);
-        list.unshift(picked);
-      }
-    }
-    return list;
-  });
+  private lastCaptureKey: number | null = null;
+  private lastTier: 'proxy' | 'original' = 'original';
+
+  readonly visibleSlots = computed(() => sortSlotsWithOverride(this.capture(), this.mainOverride()));
 
   readonly masterChannel = computed<CameraChannel>(() => {
     const slots = this.visibleSlots();
@@ -227,10 +176,13 @@ export class CollagePlayerComponent implements OnDestroy {
 
   readonly primaryClipId = computed(() => this.capture()?.slots[this.masterChannel()]?.id ?? null);
   readonly duration = computed(() => this.capture()?.duration_s ?? 60);
-  readonly activeTier = computed<'proxy' | 'original'>(() => {
-    const hasProxy = this.visibleSlots().some((s) => s.has_proxy);
-    return hasProxy && this.useProxy() && !this.loupeOn() && this.playing() ? 'proxy' : 'original';
+  readonly hasAnyProxy = computed(() => {
+    const built = this.proxyBuiltIds();
+    return this.visibleSlots().some((s) => s.has_proxy || built.has(s.id));
   });
+  readonly activeTier = computed<'proxy' | 'original'>(() =>
+    this.hasAnyProxy() && this.useProxy() && !this.loupeOn() ? 'proxy' : 'original',
+  );
   readonly absoluteTs = computed(() => {
     const cap = this.capture();
     return cap ? cap.key_ts + Math.floor(this.currentTime()) : null;
@@ -239,11 +191,21 @@ export class CollagePlayerComponent implements OnDestroy {
 
   constructor() {
     effect(() => {
-      this.capture();
-      this.currentTime.set(0);
-      this.playing.set(false);
-      this.sync.clearStandby();
-      setTimeout(() => this.attachHandles(), 0);
+      const key = this.capture()?.key_ts ?? null;
+      const tier = this.activeTier();
+      if (key !== this.lastCaptureKey) {
+        this.lastCaptureKey = key;
+        this.lastTier = tier;
+        this.currentTime.set(0);
+        this.playing.set(false);
+        this.sync.clearStandby();
+        setTimeout(() => this.attachHandles(), 0);
+        return;
+      }
+      if (tier !== this.lastTier) {
+        this.lastTier = tier;
+        this.preservePositionAcrossTierSwitch();
+      }
     });
   }
 
@@ -263,15 +225,29 @@ export class CollagePlayerComponent implements OnDestroy {
     this.sync.attach(handles, this.masterChannel());
   }
 
-  slotSrc(clipId: number): string {
-    return resolveVideoSrc(clipId, this.activeTier() === 'proxy');
+  private preservePositionAcrossTierSwitch(): void {
+    const savedTime = this.currentTime();
+    const wasPlaying = this.playing();
+    setTimeout(() => {
+      this.attachHandles();
+      const els = this.videoEls?.toArray().map((r) => r.nativeElement) ?? [];
+      restoreVideosAfterTierSwitch(els, () => {
+        this.sync.seekAll(savedTime);
+        if (wasPlaying) void this.sync.playAll();
+      });
+    }, 0);
+  }
+
+  slotSrc(slot: ArchiveClipSlotDto): string {
+    const slotHasProxy = slot.has_proxy || this.proxyBuiltIds().has(slot.id);
+    return resolveVideoSrc(slot.id, this.activeTier() === 'proxy' && slotHasProxy);
   }
 
   gridClass(): string {
     return COLLAGE_GRID_CLASSES[this.layout()];
   }
 
-  cellClass(index: number, _ch: CameraChannel): string {
+  cellClass(index: number): string {
     return collageCellClass(this.layout(), index);
   }
 
@@ -290,13 +266,16 @@ export class CollagePlayerComponent implements OnDestroy {
     });
   }
 
-  promoteChannel(ch: CameraChannel): void {
-    this.mainOverride.set(ch);
+  onCellClick(ch: CameraChannel, index: number): void {
+    if (this.layout() === 'dual_pip' && index > 0) this.mainOverride.set(ch);
+  }
+
+  toggleProxyTier(): void {
+    this.useProxy.update((v) => !v);
   }
 
   toggleLoupe(): void {
     this.loupeOn.update((v) => !v);
-    if (this.loupeOn()) this.useProxy.set(false);
   }
 
   onPointerMove(ev: PointerEvent, ch: CameraChannel): void {
@@ -325,9 +304,7 @@ export class CollagePlayerComponent implements OnDestroy {
   stepFrame(dir: -1 | 1): void {
     this.sync.pauseAll();
     this.playing.set(false);
-    const next = Math.max(0, this.currentTime() + dir * (1 / 30));
-    this.currentTime.set(next);
-    this.sync.seekAll(next);
+    this.seekToRelative(Math.max(0, this.currentTime() + dir * (1 / 30)));
   }
 
   seekToRelative(target: number): void {
@@ -338,22 +315,22 @@ export class CollagePlayerComponent implements OnDestroy {
   seekToAbsoluteTs(ts: number): void {
     const cap = this.capture();
     if (!cap) return;
-    const target = Math.max(0, Math.min(this.duration(), ts - cap.key_ts));
-    this.currentTime.set(target);
-    this.sync.seekAll(target);
+    this.seekToRelative(Math.max(0, Math.min(this.duration(), ts - cap.key_ts)));
   }
 
-  onMasterTime(ev: Event): void {
+  onVideoTime(ev: Event, ch: CameraChannel): void {
+    if (ch !== this.masterChannel()) return;
     const v = ev.target as HTMLVideoElement;
     this.currentTime.set(v.currentTime);
     const abs = this.absoluteTs();
     if (abs !== null) this.timeChanged.emit(abs);
     const next = this.nextCapture();
     if (next) {
-      const urls = Object.values(next.slots)
-        .filter((s): s is NonNullable<typeof s> => Boolean(s))
-        .map((s) => resolveVideoSrc(s.id, s.has_proxy));
-      this.sync.maybePreloadNext(next.key_ts, urls, Math.max(0, this.duration() - v.currentTime));
+      this.sync.maybePreloadNext(
+        next.key_ts,
+        nextCaptureUrls(next, this.proxyBuiltIds()),
+        Math.max(0, this.duration() - v.currentTime),
+      );
     }
   }
 
@@ -370,8 +347,13 @@ export class CollagePlayerComponent implements OnDestroy {
   async buildProxy(clipId: number): Promise<void> {
     this.buildingProxy.set(true);
     try {
-      await firstValueFrom(this.http.post(`/api/archive/clip/${clipId}/proxy`, {}));
-      this.useProxy.set(true);
+      const res = await firstValueFrom(
+        this.http.post<{ ok: boolean; has_proxy: boolean }>(`/api/archive/clip/${clipId}/proxy`, {}),
+      );
+      if (res.has_proxy) {
+        this.proxyBuiltIds.update((prev) => new Set([...prev, clipId]));
+        this.useProxy.set(true);
+      }
     } finally {
       this.buildingProxy.set(false);
     }
