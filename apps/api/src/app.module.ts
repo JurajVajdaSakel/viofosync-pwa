@@ -6,6 +6,7 @@ import { ConfigModule } from './config/config.module.js';
 import { SettingsController } from './config/settings.controller.js';
 import { DbModule } from './db/db.module.js';
 import { DebugModule } from './debug/debug.module.js';
+import { EditorModule } from './editor/editor.module.js';
 import { GpsModule } from './gps/gps.module.js';
 import { HubModule } from './hub/hub.module.js';
 import { ImportsModule } from './imports/imports.module.js';
@@ -33,6 +34,7 @@ import { StorageModule } from './storage/storage.module.js';
     QueueModule,
     ImportsModule,
     DebugModule,
+    EditorModule,
     MqttModule,
   ],
   controllers: [SettingsController, SetupController],

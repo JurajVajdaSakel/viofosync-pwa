@@ -40,7 +40,7 @@ export const routes: Routes = [
       },
       {
         path: 'editor',
-        loadComponent: () => import('./features/editor/editor-shell.component').then((m) => m.EditorShellComponent),
+        loadComponent: () => import('./features/editor/editor.component').then((m) => m.EditorComponent),
       },
       {
         path: 'exports',

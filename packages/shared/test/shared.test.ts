@@ -5,20 +5,29 @@ import {
   EXPORT_JOB_TYPES,
   MASKED_SECRET,
   PAIR_TOLERANCE_S,
+  SaveEditorProjectSchema,
   SettingsSchema,
+  clampTrimBounds,
   commandSupportStatus,
   computeDriftCorrection,
+  createDefaultProjectAst,
   detectModel,
   exportDownloadName,
+  findActiveBlurBoxesAt,
+  findActiveSegmentAt,
   groupCaptures,
   groupingSubdir,
   isDestructiveCmd,
   isRoSource,
+  mergeSegmentWithPrevious,
   migrateLegacyProfileKeys,
+  moveSegmentBoundary,
   normalizeLocations,
   parseClipIds,
   parseViofoFilename,
   resolveSensorTag,
+  splitSegmentAt,
+  updateSegmentPatch,
   validateNewPassword,
   validatePartialSettings,
 } from '../src/index.js';
@@ -198,5 +207,66 @@ describe('multicam drift correction', () => {
 
     const snap = computeDriftCorrection(12.5, 13.0, 1);
     expect(snap).toMatchObject({ action: 'seek', targetTime: 12.5, rate: 1 });
+  });
+});
+
+describe('editor AST operations & Zod validation', () => {
+  it('splits, moves boundaries, patches, merges, clamps trim bounds, and validates schemas', () => {
+    const ast = createDefaultProjectAst(100, 160, 'front', 'rear');
+    expect(ast.segments).toHaveLength(1);
+
+    const split = splitSegmentAt(ast.segments, 125);
+    expect(split).toHaveLength(2);
+    expect(split[0].endTs).toBe(125);
+    expect(split[1].startTs).toBe(125);
+
+    const moved = moveSegmentBoundary(split, 0, 135);
+    expect(moved[0].endTs).toBe(135);
+    expect(moved[1].startTs).toBe(135);
+
+    const clampedBoundary = moveSegmentBoundary(moved, 0, 100);
+    expect(clampedBoundary[0].endTs).toBe(101);
+
+    const patched = updateSegmentPatch(moved, moved[1].id, {
+      layout: 'dual_pip',
+      muted: true,
+      pipScale: 0.32,
+      pipOpacity: 0.8,
+    });
+    expect(findActiveSegmentAt(patched, 140)).toMatchObject({ layout: 'dual_pip', muted: true, pipScale: 0.32 });
+
+    const trimmed = clampTrimBounds(90, 200, 110, 150, patched);
+    expect(trimmed.inTs).toBe(110);
+    expect(trimmed.outTs).toBe(150);
+    expect(trimmed.segments[0].startTs).toBe(110);
+    expect(trimmed.segments[trimmed.segments.length - 1].endTs).toBe(150);
+
+    const merged = mergeSegmentWithPrevious(trimmed.segments, trimmed.segments[1].id);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({ startTs: 110, endTs: 150 });
+
+    const boxes = [
+      { id: 'b1', channel: 'front', x: 0.2, y: 0.3, w: 0.1, h: 0.1, startTs: 115, endTs: 130, strength: 16 },
+    ];
+    expect(findActiveBlurBoxesAt(boxes, 120, 'front')).toHaveLength(1);
+    expect(findActiveBlurBoxesAt(boxes, 120, 'rear')).toHaveLength(0);
+    expect(findActiveBlurBoxesAt(boxes, 140, 'front')).toHaveLength(0);
+
+    const valid = SaveEditorProjectSchema.parse({
+      title: 'Highway near miss',
+      date: '2026-03-15',
+      in_ts: 110,
+      out_ts: 150,
+      project: { ...ast, segments: merged, blurBoxes: boxes },
+    });
+    expect(valid.title).toBe('Highway near miss');
+    expect(() =>
+      SaveEditorProjectSchema.parse({
+        title: 'Bad',
+        in_ts: 150,
+        out_ts: 110,
+        project: ast,
+      }),
+    ).toThrow();
   });
 });
