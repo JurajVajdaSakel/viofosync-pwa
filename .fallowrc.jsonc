@@ -2,6 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
   "entry": [
     "scripts/*.mjs",
+    "apps/web/proxy.conf.mjs",
     ".agents/plugins/viofosync/hooks/*.mjs",
     "packages/shared/src/index.ts",
     "apps/api/src/main.ts",

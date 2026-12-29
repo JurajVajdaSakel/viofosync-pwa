@@ -36,6 +36,7 @@ coverage
 
 # --- Local dev ---
 local-config
+.local-dev
 recordings
 **/*.db
 **/*.db-wal

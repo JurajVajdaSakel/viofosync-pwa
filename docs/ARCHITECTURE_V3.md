@@ -1,6 +1,6 @@
 # ViofoSync v3 — Full-Stack TypeScript Architecture & Roadmap
 
-This document specifies the target **100% Node.js / TypeScript** architecture for **ViofoSync v3** (eliminating Python entirely), covering the `pnpm` monorepo layout, all flagship features, missed product opportunities, and phased review gates.
+This document specifies the target **100% Node.js / TypeScript** architecture for **ViofoSync v3** (eliminating Python entirely), covering the native `npm` workspaces monorepo layout, all flagship features, missed product opportunities, and phased review gates.
 
 > **Prerequisite:** Phase 0 (current v2 bug fixes & stabilization) and the agentic setup (`.agents/plugins/viofosync/`, Fallow, `skills.sh`) must pass all verification gates before Phase 1 begins.
 
@@ -118,7 +118,7 @@ Declarative single-pass FFmpeg `filter_complex` builder (`xstack`/`overlay`/`tri
 | Phase | Scope | Mandatory Exit Gate (Before Next Phase) |
 | :--- | :--- | :--- |
 | **Phase 0** *(current)* | Agentic setup + 10 v2 bug/perf fixes + local Leaflet + docs | `verify-agentic-invariants.mjs`, `ruff`, full `pytest`, `fallow` check |
-| **Phase 1** | `pnpm` monorepo (`apps/api` NestJS/Fastify + `apps/web` Angular 22 PWA + PrimeNG 22 + Tailwind v4 + `packages/shared`), Drizzle SQLite + v2->v3 auto-migrator, Auth/CSRF/rotation, Settings, virtualized Queue & Logs, `CameraConnectionCoordinator`, single-container Docker | Unit + integration tests (porting pytest contracts), `fallow audit`/`architecture`/`security`/`review`, Synology Docker dry-run on copied v2 `/config` |
+| **Phase 1** | Native `npm` workspaces monorepo (`apps/api` NestJS/Fastify + `apps/web` Angular 22 PWA + PrimeNG 22 + Tailwind v4 + `packages/shared`), Drizzle SQLite + v2->v3 auto-migrator, Auth/CSRF/rotation, Settings, virtualized Queue & Logs, `CameraConnectionCoordinator`, single-container Docker | Unit + integration tests (porting pytest contracts), `fallow audit`/`architecture`/`security`/`review`, Synology Docker dry-run on copied v2 `/config` |
 | **Phase 2** | Archive Browser 2.0, **Master-Follower 3CH Collage Player**, gapless double-buffering, 540p scrub proxies, plate loupe, mirror toggle, MapLibre GL speed-gradient routes, waveform extraction, deceleration anomaly auto-tagging, Global Search | E2E multi-cam sync verification, proxy bandwidth test, `fallow review` + full suite |
 | **Phase 3** | **Studio NLE Timeline Editor**: PrimeNG `Splitter`, live multi-cam/collage compositor, waveform + speed/anomaly tracks, mute/blur/HUD preview, server-persisted `editor_projects` | Playwright drag/cut/save/reload test, keyboard shortcut audit, `fallow review` |
 | **Phase 4** | **Multi-Format Export Engine**: single-pass FFmpeg FilterGraph Builder, H.264/HEVC/AV1/WebM, <25MB/<50MB presets, GIF/WebP, 3CH PNG plates, `.srt`/`.gpx`/SHA-256 Evidence ZIPs, real-time Signal progress | FFmpeg golden-command unit tests (QSV/VAAPI/NVENC/VT/SW) + real sample clip renders |

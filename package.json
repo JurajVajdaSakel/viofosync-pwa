@@ -2,17 +2,28 @@
   "name": "viofosync",
   "private": true,
   "version": "3.0.0-alpha.1",
-  "packageManager": "pnpm@12.31.0",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
   },
   "scripts": {
-    "build": "pnpm --filter @viofosync/shared build && pnpm --filter @viofosync/api build && pnpm --filter @viofosync/web build",
-    "typecheck": "pnpm --filter @viofosync/shared typecheck && pnpm --filter @viofosync/api typecheck && pnpm --filter @viofosync/web typecheck",
+    "build": "npm run build -w @viofosync/shared && npm run build -w @viofosync/api && npm run build -w @viofosync/web",
+    "typecheck": "npm run typecheck -w @viofosync/shared && npm run typecheck -w @viofosync/api && npm run typecheck -w @viofosync/web",
     "lint": "node scripts/verify-agentic-invariants.mjs && fallow dead-code --quiet && fallow architecture --quiet",
-    "test": "pnpm --filter @viofosync/shared test && pnpm --filter @viofosync/api test && pnpm --filter @viofosync/web test"
+    "test": "npm test -w @viofosync/shared && npm test -w @viofosync/api && npm test -w @viofosync/web",
+    "local": "node scripts/local-test.mjs",
+    "local:demo": "node scripts/local-test.mjs --seed --mock-camera",
+    "local:reset": "node scripts/local-test.mjs --reset --seed --mock-camera",
+    "local:dev": "node scripts/local-dev.mjs",
+    "test:local": "node scripts/local-smoke.mjs"
   },
   "devDependencies": {
+    "bcryptjs": "^3.0.3",
+    "better-sqlite3": "^13.2.0",
     "typescript": "~6.0.3"
   }
 }

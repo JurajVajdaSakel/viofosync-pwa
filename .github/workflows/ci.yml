@@ -26,13 +26,14 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "24"
+          cache: "npm"
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      - run: corepack enable && corepack prepare pnpm@12.31.0 --activate
-      - run: pnpm install --frozen-lockfile
+      - run: npm ci
       - run: node scripts/verify-agentic-invariants.mjs
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm build
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run test:local
 
   docker:
     needs: [test-v3]

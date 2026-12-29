@@ -37,8 +37,9 @@ docs/*
 !docs/ARCHITECTURE_V3.md
 CLAUDE.md
 
-# Fallow / Node / TS Builds
+# Fallow / Node / TS Builds / Local Sandbox
 .fallow/
+.local-dev/
 node_modules/
 dist/
 .angular/

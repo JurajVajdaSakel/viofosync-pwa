@@ -32,13 +32,22 @@ All project customizations are packaged as a single Git-tracked plugin:
 
 ## Mandatory Verification Commands
 
-### v3 TypeScript Monorepo
+### v3 TypeScript Monorepo (native `npm` workspaces)
 ```bash
 node scripts/verify-agentic-invariants.mjs
 fallow audit --base origin/main --format json --quiet
 fallow review --base origin/main
-pnpm typecheck && pnpm lint && pnpm test && pnpm build
+npm run typecheck && npm run lint && npm test && npm run build && npm run test:local
 ```
+
+### Local Testing Scripts
+| Command | Purpose |
+| --- | --- |
+| `npm run local:demo` | Boot API + built Angular PWA with seeded 3CH MP4/GPX data & Mock Viofo A329S camera (`http://127.0.0.1:8080`, password `viofosync`) |
+| `npm run local:reset` | Wipe `.local-dev/`, re-seed fresh clips/config, and start demo mode |
+| `npm run local` | Start server using existing `.local-dev/` sandbox (or `/setup` wizard if empty) |
+| `npm run local:dev` | Hot-reload Angular dev server (`:4200`) proxied to NestJS API (`:8080`) |
+| `npm run test:local` | Automated end-to-end smoke test (v2→v3 DB migration + auth + live Mock Novatek probe) |
 
 ## Phase Gate Protocol
 After **every** phase, before starting the next phase:
