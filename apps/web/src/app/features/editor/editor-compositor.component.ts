@@ -103,7 +103,7 @@ export class EditorCompositorComponent implements OnDestroy {
 
   @ViewChildren('videoEl') videoEls?: QueryList<ElementRef<HTMLVideoElement>>;
 
-  private lastCaptureKey: number | null = null;
+  private lastAttachSig = '';
 
   readonly orderedSlots = computed<ArchiveClipSlotDto[]>(() =>
     orderSlotsForSegment(this.capture(), this.activeSegment()),
@@ -117,8 +117,9 @@ export class EditorCompositorComponent implements OnDestroy {
     effect(() => {
       const cap = this.capture();
       const key = cap?.key_ts ?? null;
-      if (key !== this.lastCaptureKey) {
-        this.lastCaptureKey = key;
+      const sig = `${key ?? 'none'}:${this.masterChannel()}`;
+      if (sig !== this.lastAttachSig) {
+        this.lastAttachSig = sig;
         setTimeout(() => this.attachAndSeek(), 0);
       }
     });

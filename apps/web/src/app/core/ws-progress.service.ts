@@ -33,6 +33,7 @@ export class WsProgressService implements OnDestroy {
   readonly exportProgress = signal<Record<number, ExportProgressPayload>>({});
   readonly queueVersion = signal(0);
   readonly archiveVersion = signal(0);
+  readonly exportVersion = signal(0);
   readonly liveLogs = signal<LogEntryDto[]>([]);
 
   private ws: WebSocket | null = null;
@@ -109,6 +110,7 @@ export class WsProgressService implements OnDestroy {
         this.liveLogs.update((prev) => [msg.data, ...prev].slice(0, 500));
         break;
       case 'export_changed':
+        this.exportVersion.update((v) => v + 1);
         break;
     }
   }

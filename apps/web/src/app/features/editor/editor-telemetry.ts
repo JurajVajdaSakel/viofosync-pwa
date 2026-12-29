@@ -131,16 +131,21 @@ export function computeDayWindow(detail: ArchiveDayDetailDto, focusTs?: number):
   return { start, end: Math.min(maxTs, Math.max(targetJ.end_ts, lastCapEnd, start + 10)) };
 }
 
-export function createDefaultBlurBox(channel: string, startTs: number, outTs: number) {
+let blurSeq = 0;
+
+export function createDefaultBlurBox(channel: string, playheadTs: number, inTs: number, outTs: number) {
+  blurSeq += 1;
+  const safeStart = Math.max(inTs, Math.min(outTs - 1, playheadTs));
+  const safeEnd = Math.max(safeStart + 1, Math.min(outTs, safeStart + 8));
   return {
-    id: `blur_${Date.now().toString(36)}`,
+    id: `blur_${Date.now().toString(36)}_${blurSeq}`,
     channel,
     x: 0.35,
     y: 0.4,
     w: 0.25,
     h: 0.16,
-    startTs,
-    endTs: Math.min(outTs, startTs + 8),
+    startTs: safeStart,
+    endTs: safeEnd,
     strength: 18,
   };
 }

@@ -56,7 +56,8 @@ export class EditorBlurOverlayComponent {
     const rect = el?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) return;
     ev.preventDefault();
-    (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
+    const host = (ev.currentTarget as HTMLElement).closest('.vs-gesture-surface') as HTMLElement | null;
+    host?.setPointerCapture?.(ev.pointerId);
     this.drag = {
       id: box.id,
       mode,

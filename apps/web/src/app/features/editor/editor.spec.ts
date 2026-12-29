@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ArchiveCaptureGroupDto, ArchiveJourneyDto } from '@viofosync/shared';
 import { resolveEditorShortcut } from './editor-shortcuts';
-import { interpolateTelemetryAt, resolveCaptureAtTimestamp } from './editor-telemetry';
+import { createDefaultBlurBox, interpolateTelemetryAt, resolveCaptureAtTimestamp } from './editor-telemetry';
 
 describe('resolveEditorShortcut', () => {
   it('maps editor keys and handles Shift+Arrow', () => {
@@ -91,5 +91,12 @@ describe('editor telemetry & capture lookup', () => {
 
     const mi = interpolateTelemetryAt(journeys, 1010, 'miles');
     expect(mi?.speedLabel).toBe('34 mph');
+  });
+
+  it('clamps blur box endTs strictly greater than startTs when playhead is at outTs', () => {
+    const box = createDefaultBlurBox('front', 1060, 1000, 1060);
+    expect(box.startTs).toBe(1059);
+    expect(box.endTs).toBe(1060);
+    expect(box.endTs).toBeGreaterThan(box.startTs);
   });
 });

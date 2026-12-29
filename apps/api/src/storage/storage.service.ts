@@ -117,7 +117,7 @@ export class StorageService {
    */
   exportProtectIds(): Set<number> {
     const rows = this.db.sqlite
-      .prepare("SELECT clip_ids FROM export_jobs WHERE state IN ('queued', 'running')")
+      .prepare("SELECT clip_ids FROM export_jobs WHERE state IN ('queued', 'running', 'paused')")
       .all() as Array<{ clip_ids: string }>;
     const protectedSet = new Set<number>();
     for (const r of rows) {

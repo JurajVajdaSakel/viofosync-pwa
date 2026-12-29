@@ -385,7 +385,12 @@ export class EditorComponent implements OnInit {
   }
 
   addBlurBox(): void {
-    const box: BlurBox = createDefaultBlurBox(this.activeSegment()?.mainChannel ?? 'front', this.playheadTs(), this.outTs());
+    const box: BlurBox = createDefaultBlurBox(
+      this.activeSegment()?.mainChannel ?? 'front',
+      this.playheadTs(),
+      this.inTs(),
+      this.outTs(),
+    );
     this.project.update((p) => ({ ...p, blurBoxes: [...p.blurBoxes, box] }));
   }
 
