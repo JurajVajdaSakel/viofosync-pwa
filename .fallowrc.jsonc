@@ -8,19 +8,70 @@
     "web/static/light.css",
     "web/static/setup.css",
     "scripts/*.mjs",
-    ".agents/plugins/viofosync/hooks/*.mjs"
+    ".agents/plugins/viofosync/hooks/*.mjs",
+    "packages/shared/src/index.ts",
+    "apps/api/src/main.ts",
+    "apps/web/src/main.ts",
+    "apps/web/src/styles.css",
+    "packages/*/test/**/*.test.ts",
+    "apps/*/test/**/*.test.ts",
+    "apps/web/src/**/*.spec.ts"
   ],
   "ignorePatterns": [
     "web/static/vendor/**",
     ".venv/**",
-    ".agents/skills/**"
+    ".agents/skills/**",
+    "dist/**",
+    "**/dist/**",
+    ".angular/**",
+    "**/.angular/**",
+    "coverage/**"
   ],
   "ignoreUnresolvedImports": [
     "/static/**"
+  ],
+  "ignoreDependencies": [
+    "primeicons",
+    "@tailwindcss/postcss",
+    "drizzle-kit",
+    "@lucide/angular"
+  ],
+  "ignoreBinaries": [
+    "fallow"
   ],
   "ignoreExportsUsedInFile": true,
   "rules": {
     "unused-files": "error",
     "unused-exports": "warn"
+  },
+  "boundaries": {
+    "zones": [
+      {
+        "name": "shared",
+        "patterns": ["packages/shared/src/**"]
+      },
+      {
+        "name": "api",
+        "patterns": ["apps/api/src/**"]
+      },
+      {
+        "name": "web",
+        "patterns": ["apps/web/src/**"]
+      }
+    ],
+    "rules": [
+      {
+        "from": "shared",
+        "allow": ["shared"]
+      },
+      {
+        "from": "web",
+        "allow": ["web", "shared"]
+      },
+      {
+        "from": "api",
+        "allow": ["api", "shared"]
+      }
+    ]
   }
 }

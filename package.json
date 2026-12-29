@@ -1,0 +1,18 @@
+{
+  "name": "viofosync",
+  "private": true,
+  "version": "3.0.0-alpha.1",
+  "packageManager": "pnpm@12.31.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "pnpm --filter @viofosync/shared build && pnpm --filter @viofosync/api build && pnpm --filter @viofosync/web build",
+    "typecheck": "pnpm --filter @viofosync/shared typecheck && pnpm --filter @viofosync/api typecheck && pnpm --filter @viofosync/web typecheck",
+    "lint": "node scripts/verify-agentic-invariants.mjs && fallow dead-code --quiet && fallow architecture --quiet",
+    "test": "pnpm --filter @viofosync/shared test && pnpm --filter @viofosync/api test && pnpm --filter @viofosync/web test"
+  },
+  "devDependencies": {
+    "typescript": "~6.0.3"
+  }
+}

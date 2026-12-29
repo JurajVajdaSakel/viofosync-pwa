@@ -1,0 +1,36 @@
+import { Module } from '@nestjs/common';
+import { ArchiveModule } from './archive/archive.module.js';
+import { AuthModule } from './auth/auth.module.js';
+import { CamerasModule } from './cameras/cameras.module.js';
+import { ConfigModule } from './config/config.module.js';
+import { SettingsController } from './config/settings.controller.js';
+import { DbModule } from './db/db.module.js';
+import { DebugModule } from './debug/debug.module.js';
+import { HubModule } from './hub/hub.module.js';
+import { ImportsModule } from './imports/imports.module.js';
+import { LogsModule } from './logs/logs.module.js';
+import { MqttModule } from './mqtt/mqtt.module.js';
+import { NovatekModule } from './novatek/novatek.module.js';
+import { QueueModule } from './queue/queue.module.js';
+import { SetupController } from './setup/setup.controller.js';
+import { StorageModule } from './storage/storage.module.js';
+
+@Module({
+  imports: [
+    ConfigModule,
+    DbModule,
+    AuthModule,
+    HubModule,
+    LogsModule,
+    CamerasModule,
+    NovatekModule,
+    StorageModule,
+    ArchiveModule,
+    QueueModule,
+    ImportsModule,
+    DebugModule,
+    MqttModule,
+  ],
+  controllers: [SettingsController, SetupController],
+})
+export class AppModule {}

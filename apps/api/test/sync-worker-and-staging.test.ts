@@ -1,0 +1,252 @@
+import 'reflect-metadata';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ArchiveService } from '../src/archive/archive.service.js';
+import { CameraConnectionCoordinator } from '../src/cameras/coordinator.service.js';
+import { SettingsService } from '../src/config/settings.service.js';
+import { DbService } from '../src/db/db.service.js';
+import { HubService } from '../src/hub/hub.service.js';
+import { LogsService } from '../src/logs/logs.service.js';
+import { NovatekService } from '../src/novatek/novatek.service.js';
+import { AuthService } from '../src/auth/auth.service.js';
+import { QueueService } from '../src/queue/queue.service.js';
+import { SyncWorkerService } from '../src/queue/sync-worker.service.js';
+import { StorageService } from '../src/storage/storage.service.js';
+
+const tmpDirs: string[] = [];
+const servers: http.Server[] = [];
+
+function makeTmpDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+function box(type: string, payload: Buffer): Buffer {
+  const hdr = Buffer.alloc(8);
+  hdr.writeUInt32BE(payload.length + 8, 0);
+  hdr.write(type, 4, 'latin1');
+  return Buffer.concat([hdr, payload]);
+}
+
+function makeGpsFreeAtom(second: number, speedKnots: number): Buffer {
+  const rec = Buffer.alloc(44);
+  rec.writeUInt32LE(12, 0);
+  rec.writeUInt32LE(0, 4);
+  rec.writeUInt32LE(second, 8);
+  rec.writeUInt32LE(2026, 12);
+  rec.writeUInt32LE(3, 16);
+  rec.writeUInt32LE(15, 20);
+  rec.write('A', 24, 'latin1');
+  rec.write('N', 25, 'latin1');
+  rec.write('W', 26, 'latin1');
+  rec.writeFloatLE(4339.188, 28);
+  rec.writeFloatLE(7922.992, 32);
+  rec.writeFloatLE(speedKnots, 36);
+  rec.writeFloatLE(90, 40);
+  return box('free', Buffer.concat([Buffer.from('GPS '), rec]));
+}
+
+function buildBrakingMp4(): Buffer {
+  const ftyp = box('ftyp', Buffer.alloc(8));
+  const atoms = [makeGpsFreeAtom(0, 38.88), makeGpsFreeAtom(1, 25.0), makeGpsFreeAtom(2, 12.0)];
+  const idx = Buffer.alloc(atoms.length * 8);
+  let off = ftyp.length;
+  for (let i = 0; i < atoms.length; i++) {
+    idx.writeUInt32BE(off, i * 8);
+    idx.writeUInt32BE(atoms[i].length, i * 8 + 4);
+    off += atoms[i].length;
+  }
+  return Buffer.concat([ftyp, ...atoms, box('moov', box('gps ', idx))]);
+}
+
+afterEach(async () => {
+  delete process.env.CONFIG_DIR;
+  delete process.env.RECORDINGS;
+  delete process.env.VIOFOSYNC_DISABLE_WORKERS;
+  while (servers.length) {
+    const s = servers.pop()!;
+    await new Promise<void>((resolve) => s.close(() => resolve()));
+  }
+  while (tmpDirs.length) {
+    fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('SyncWorker GPS triage, DELETE_AFTER_DOWNLOAD & .import-staging recovery', () => {
+  it('holds newest clip while recording, triages braking anomaly without excluded locations, downloads, extracts GPX, and deletes via 4003', async () => {
+    const frontBytes = buildBrakingMp4();
+    const rearBytes = Buffer.alloc(256, 0x55);
+    const newestBytes = Buffer.alloc(256, 0x77);
+    const deletedPaths: string[] = [];
+
+    const files: Record<string, Buffer> = {
+      '/DCIM/Movie/2026_0315_120000_0001F.MP4': frontBytes,
+      '/DCIM/Movie/2026_0315_120000_0002R.MP4': rearBytes,
+      '/DCIM/Movie/2026_0315_120500_0003F.MP4': newestBytes,
+    };
+
+    const server = http.createServer((req, res) => {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const cmd = u.searchParams.get('cmd');
+      if (cmd === '3014') {
+        res.writeHead(200, { 'content-type': 'text/xml' });
+        res.end('<Function><Cmd>2001</Cmd><Status>1</Status></Function>');
+        return;
+      }
+      if (cmd === '4003') {
+        const target = u.searchParams.get('str') ?? '';
+        deletedPaths.push(target);
+        res.writeHead(200, { 'content-type': 'text/xml' });
+        res.end('<Function><Cmd>4003</Cmd><Status>0</Status></Function>');
+        return;
+      }
+      if (u.pathname === '/DCIM/Movie') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(
+          Object.keys(files)
+            .map((fp) => `<a href="${fp}"><b>${path.basename(fp)}</b></a><td align=right>1.00 MB`)
+            .join('\n'),
+        );
+        return;
+      }
+      if (u.pathname === '/DCIM/Movie/Parking' || u.pathname === '/DCIM/Movie/RO') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const data = files[u.pathname];
+      if (!data) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if (req.method === 'HEAD') {
+        res.writeHead(200, { 'content-length': String(data.length) });
+        res.end();
+        return;
+      }
+      const range = req.headers.range;
+      if (range) {
+        const m = /^bytes=(\d+)-(\d+)$/.exec(range);
+        if (m) {
+          const s = Number(m[1]);
+          const e = Math.min(data.length - 1, Number(m[2]));
+          res.writeHead(206, {
+            'content-range': `bytes ${s}-${e}/${data.length}`,
+            'content-length': String(e - s + 1),
+          });
+          res.end(data.subarray(s, e + 1));
+          return;
+        }
+      }
+      res.writeHead(200, { 'content-length': String(data.length) });
+      res.end(data);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    servers.push(server);
+    const port = (server.address() as AddressInfo).port;
+
+    const cfgDir = makeTmpDir('viofosync-sw-cfg-');
+    const recDir = makeTmpDir('viofosync-sw-rec-');
+    fs.writeFileSync(
+      path.join(cfgDir, 'config.json'),
+      JSON.stringify({
+        ADDRESS: `127.0.0.1:${port}`,
+        PRIMARY_GPS_TRIAGE: true,
+        LOCATIONS: [],
+        GPS_EXTRACT: true,
+        DELETE_AFTER_DOWNLOAD: true,
+        DELETE_RO_AFTER_DOWNLOAD: false,
+        ANOMALY_BRAKE_G: -0.45,
+        ENABLE_SCHEDULED_SYNC: false,
+      }),
+    );
+
+    process.env.CONFIG_DIR = cfgDir;
+    process.env.RECORDINGS = recDir;
+    process.env.VIOFOSYNC_DISABLE_WORKERS = '1';
+
+    const settings = new SettingsService();
+    const db = new DbService();
+    const auth = new AuthService(settings);
+    const hub = new HubService(auth);
+    const logs = new LogsService(db, hub);
+    const coord = new CameraConnectionCoordinator();
+    const novatek = new NovatekService(coord);
+    const storage = new StorageService(settings, db);
+    const archive = new ArchiveService(db, settings, hub);
+    const queue = new QueueService(db, settings, hub);
+    const worker = new SyncWorkerService(settings, db, queue, archive, storage, novatek, coord, hub, logs);
+
+    await worker.runCycle();
+
+    // Newest clip held while recording (2001=1)
+    const newestRow = db.sqlite
+      .prepare("SELECT state FROM download_queue WHERE filename = '2026_0315_120500_0003F.MP4'")
+      .get() as { state: string };
+    expect(newestRow.state).toBe('pending');
+
+    // Braking anomaly detected WITHOUT excluded locations & sibling priority boosted
+    const anomalies = db.sqlite.prepare('SELECT kind, peak_g FROM clip_anomalies').all() as Array<{
+      kind: string;
+      peak_g: number;
+    }>;
+    expect(anomalies.length).toBeGreaterThanOrEqual(1);
+    expect(anomalies[0].kind).toBe('hard_brake');
+
+    const rearRow = db.sqlite
+      .prepare("SELECT state, priority FROM download_queue WHERE filename = '2026_0315_120000_0002R.MP4'")
+      .get() as { state: string; priority: number };
+    expect(rearRow.priority).toBeGreaterThanOrEqual(50);
+    expect(rearRow.state).toBe('gone');
+
+    // Local clip + .gpx extracted
+    const localFront = path.join(recDir, '2026-03-15', '2026_0315_120000_0001F.MP4');
+    expect(fs.existsSync(localFront)).toBe(true);
+    expect(fs.existsSync(`${localFront}.gpx`)).toBe(true);
+
+    // Verified 4003 remote delete called ONLY for finalized older clips
+    expect(deletedPaths.sort()).toEqual([
+      '/DCIM/Movie/2026_0315_120000_0001F.MP4',
+      '/DCIM/Movie/2026_0315_120000_0002R.MP4',
+    ]);
+
+    db.onModuleDestroy();
+  });
+
+  it('recovers complete MP4s from .import-staging and deletes orphaned .part files', () => {
+    const cfgDir = makeTmpDir('viofosync-stg-cfg-');
+    const recDir = makeTmpDir('viofosync-stg-rec-');
+    process.env.CONFIG_DIR = cfgDir;
+    process.env.RECORDINGS = recDir;
+    process.env.VIOFOSYNC_DISABLE_WORKERS = '1';
+
+    const staging = path.join(recDir, '.import-staging');
+    fs.mkdirSync(staging, { recursive: true });
+    fs.writeFileSync(path.join(staging, '2026_0315_150000_0009F.MP4'), Buffer.alloc(320, 0x11));
+    fs.writeFileSync(path.join(staging, '2026_0315_150100_0010F.MP4.part'), Buffer.alloc(100, 0x22));
+
+    const settings = new SettingsService();
+    const db = new DbService();
+    const auth = new AuthService(settings);
+    const hub = new HubService(auth);
+    const archive = new ArchiveService(db, settings, hub);
+
+    const recovered = archive.recoverStaging();
+    expect(recovered).toBe(1);
+    expect(fs.existsSync(path.join(staging, '2026_0315_150100_0010F.MP4.part'))).toBe(false);
+    expect(fs.existsSync(path.join(recDir, '2026-03-15', '2026_0315_150000_0009F.MP4'))).toBe(true);
+
+    const scanRes = archive.scan();
+    expect(scanRes.indexed).toBe(1);
+    const rows = db.sqlite.prepare('SELECT basename FROM clip_index').all() as Array<{ basename: string }>;
+    expect(rows).toEqual([{ basename: '2026_0315_150000_0009F.MP4' }]);
+
+    db.onModuleDestroy();
+  });
+});

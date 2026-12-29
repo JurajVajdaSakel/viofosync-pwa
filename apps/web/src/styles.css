@@ -1,0 +1,62 @@
+@layer tailwind-base, primeng, tailwind-utilities;
+
+@import "tailwindcss/theme.css" layer(tailwind-base);
+@import "tailwindcss/preflight.css" layer(tailwind-base);
+@import "tailwindcss/utilities.css" layer(tailwind-utilities);
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --vs-bg: oklch(0.975 0.004 250);
+  --vs-surface: oklch(1 0 0);
+  --vs-surface-alt: oklch(0.955 0.006 250);
+  --vs-border: oklch(0.88 0.01 250);
+  --vs-fg: oklch(0.18 0.02 255);
+  --vs-muted: oklch(0.45 0.02 255);
+  --vs-accent: oklch(0.55 0.16 240);
+  --vs-accent-fg: oklch(0.99 0 0);
+  --vs-danger: oklch(0.56 0.2 25);
+  --vs-ok: oklch(0.52 0.16 150);
+  --vs-warn: oklch(0.62 0.16 70);
+}
+
+.dark {
+  --vs-bg: oklch(0.14 0.015 255);
+  --vs-surface: oklch(0.19 0.016 255);
+  --vs-surface-alt: oklch(0.23 0.018 255);
+  --vs-border: oklch(0.30 0.018 255);
+  --vs-fg: oklch(0.94 0.008 250);
+  --vs-muted: oklch(0.69 0.018 250);
+  --vs-accent: oklch(0.70 0.15 232);
+  --vs-accent-fg: oklch(0.14 0.02 255);
+  --vs-danger: oklch(0.67 0.19 25);
+  --vs-ok: oklch(0.72 0.15 152);
+  --vs-warn: oklch(0.77 0.15 76);
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.vs-card {
+  background: var(--vs-surface);
+  border: 1px solid var(--vs-border);
+  border-radius: 0.75rem;
+}
+
+.vs-surface-alt {
+  background: var(--vs-surface-alt);
+}
+
+.vs-gesture-surface {
+  touch-action: none;
+}
+
+/* Focus visibility (WCAG 2.2 AA) */
+:focus-visible {
+  outline: 2px solid var(--vs-accent);
+  outline-offset: 2px;
+}

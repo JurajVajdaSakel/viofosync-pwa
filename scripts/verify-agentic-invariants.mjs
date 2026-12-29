@@ -137,7 +137,8 @@ for (const htmlDir of ['web/static', 'apps/web']) {
   }
 }
 
-// 6. Protect DESTRUCTIVE_CMDS denylist in viofosync_lib/_control.py
+// 6. Protect DESTRUCTIVE_CMDS denylist in viofosync_lib/_control.py and packages/shared/src/novatek.ts
+const requiredDestructiveIds = ['3010', '3011', '3013', '3018', '3023', '4003', '8230', '9316', '9317'];
 const controlPath = path.join(root, 'viofosync_lib/_control.py');
 if (fs.existsSync(controlPath)) {
   const raw = fs.readFileSync(controlPath, 'utf8');
@@ -145,10 +146,24 @@ if (fs.existsSync(controlPath)) {
   if (!blockMatch) {
     errors.push('Could not locate DESTRUCTIVE_CMDS dict in viofosync_lib/_control.py');
   } else {
-    const requiredIds = ['3010', '3011', '3013', '3018', '3023', '4003', '8230', '9316', '9317'];
-    for (const id of requiredIds) {
+    for (const id of requiredDestructiveIds) {
       if (!new RegExp(`\\b${id}\\s*:`).test(blockMatch[1])) {
         errors.push(`DESTRUCTIVE_CMDS in viofosync_lib/_control.py missing required ID ${id}`);
+      }
+    }
+  }
+}
+
+const tsNovatekPath = path.join(root, 'packages/shared/src/novatek.ts');
+if (fs.existsSync(tsNovatekPath)) {
+  const raw = fs.readFileSync(tsNovatekPath, 'utf8');
+  const blockMatch = raw.match(/DESTRUCTIVE_CMDS\s*(?::\s*Record<[^>]+>)?\s*=\s*\{([\s\S]*?)\}/);
+  if (!blockMatch) {
+    errors.push('Could not locate DESTRUCTIVE_CMDS object in packages/shared/src/novatek.ts');
+  } else {
+    for (const id of requiredDestructiveIds) {
+      if (!new RegExp(`\\b${id}\\s*:`).test(blockMatch[1])) {
+        errors.push(`DESTRUCTIVE_CMDS in packages/shared/src/novatek.ts missing required ID ${id}`);
       }
     }
   }

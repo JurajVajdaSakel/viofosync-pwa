@@ -1,0 +1,190 @@
+import type { LocationPlace, SyncScope } from './settings.js';
+import type { LogEntryDto } from './events.js';
+
+export interface AuthMeDto {
+  user: string;
+  version: string;
+  password_required: boolean;
+}
+
+export interface LoginResponseDto {
+  ok: boolean;
+  csrf: string;
+}
+
+export interface SetupStatusDto {
+  unconfigured: boolean;
+  theme: 'system' | 'light' | 'dark';
+  instance_name: string;
+}
+
+export interface SettingsResponseDto {
+  editable: Record<string, unknown>;
+  readonly: {
+    PUID: string;
+    PGID: string;
+    TZ: string;
+    RECORDINGS: string;
+    CONFIG_FILE: string;
+  };
+  restart_required_keys: string[];
+  applied_keys?: string[];
+  schema?: Record<string, string>;
+}
+
+export interface CameraVehicleDto {
+  id: number;
+  name: string;
+  plate: string | null;
+  color: string;
+  address_primary: string | null;
+  address_fallback: string | null;
+  primary_scope: SyncScope;
+  alternative_scope: SyncScope;
+  primary_gps_triage: boolean;
+  alternative_gps_triage: boolean;
+  retention_max_days: number;
+  retention_quota_gb: number;
+  delete_after_download: boolean;
+  delete_ro_after_download: boolean;
+  is_default: boolean;
+}
+
+export interface CameraInfoDto {
+  firmware: string | null;
+  firmware_parts: { version: string; date: string | null; extra: string[] } | null;
+  free_space_bytes: number | null;
+  card_status: number | null;
+  card_status_label: string | null;
+  sensors: {
+    front: string | null;
+    rear: string | null;
+    interior: string | null;
+    tele: string | null;
+    total: string | null;
+  } | null;
+  camera_tag: string | null;
+  model: string;
+}
+
+export interface CameraCatalogItemDto {
+  cmd: number;
+  key: string;
+  description: string | null;
+  options: Array<{ index: number; value: string }>;
+  current: number | null;
+  current_label: string | null;
+  supported: boolean;
+  unsupported_reason: string | null;
+}
+
+export interface CameraCatalogDto {
+  model: string;
+  camera_tag: string | null;
+  recording: number | null;
+  settings: CameraCatalogItemDto[];
+}
+
+export interface CameraGpsDto {
+  supported: boolean;
+  fix?: boolean;
+  lat?: number | null;
+  lon?: number | null;
+  sign_inferred?: boolean;
+  sign_reference?: boolean;
+  timestamp?: number | null;
+  altitude_m?: number | null;
+  speed?: number | null;
+  satellites?: Array<{ num: number; snr: number }>;
+  tracked?: number;
+  in_view?: number;
+}
+
+export interface CameraGeofenceZoneDto {
+  zone: number;
+  enabled: boolean;
+  configured: boolean;
+  lat: number | null;
+  lon: number | null;
+  radius_m: number | null;
+}
+
+export interface CameraGeofenceDto {
+  supported: boolean;
+  zones: CameraGeofenceZoneDto[];
+}
+
+export interface QueueItemDto {
+  id: number;
+  filename: string;
+  source_dir: string;
+  remote_size: number | null;
+  recorded_at: number | null;
+  camera: string | null;
+  event_type: string | null;
+  state: string;
+  priority: number;
+  attempts: number;
+  last_error: string | null;
+  enqueued_at: number;
+  manual: boolean;
+  requested_at: number | null;
+  skip_reason: string | null;
+  locked: boolean;
+  remote_complete: number | null;
+  is_ro: boolean;
+  held?: boolean;
+  stranded?: boolean;
+}
+
+export interface QueueDaySummaryDto {
+  day: string;
+  total: number;
+  pending: number;
+  done: number;
+  failed: number;
+  skipped: number;
+  total_bytes: number;
+}
+
+export interface ScopePreviewDto {
+  scope: SyncScope;
+  would_download: number;
+  would_hold: number;
+  would_strand: number;
+}
+
+export interface StorageUsageDto {
+  mode: 'quota' | 'filesystem';
+  used_bytes: number;
+  total_bytes: number;
+  used_pct: number | null;
+  threshold_pct: number | null;
+  max_days: number | null;
+}
+
+export interface ArchiveSummaryDto {
+  clip_count: number;
+  total_bytes: number;
+  day_count: number;
+  anomaly_count: number;
+  latest_day: string | null;
+}
+
+export interface LogsResponseDto {
+  entries: LogEntryDto[];
+}
+
+export interface MqttStatusDto {
+  state: string;
+  detail: string | null;
+  last_published_at: number | null;
+}
+
+export interface ProbeResultDto {
+  ok: boolean;
+  latency_ms?: number;
+  error?: string;
+}
+
+export type { LocationPlace };

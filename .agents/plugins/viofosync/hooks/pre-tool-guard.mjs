@@ -111,8 +111,8 @@ if (toolName === 'write_file' || toolName === 'edit_file') {
     process.exit(0);
   }
 
-  // 5. Protect DESTRUCTIVE_CMDS denylist in viofosync_lib/_control.py
-  if (/(^|\/)viofosync_lib\/_control\.py$/.test(normalized)) {
+  // 5. Protect DESTRUCTIVE_CMDS denylist in viofosync_lib/_control.py and packages/shared/src/novatek.ts
+  if (/(^|\/)(viofosync_lib\/_control\.py|packages\/shared\/src\/novatek\.ts)$/.test(normalized)) {
     const checksDestructiveBlock =
       typeof args.Content === 'string' ||
       /DESTRUCTIVE_CMDS/.test(String(args.Target || '')) ||

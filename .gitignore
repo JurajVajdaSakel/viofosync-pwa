@@ -2,7 +2,7 @@
 .idea
 __pycache__
 venv
-test/*
+/test/*
 .aider*
 
 # testing
@@ -37,9 +37,13 @@ docs/*
 !docs/ARCHITECTURE_V3.md
 CLAUDE.md
 
-# Fallow / Node
+# Fallow / Node / TS Builds
 .fallow/
 node_modules/
+dist/
+.angular/
+coverage/
+*.tsbuildinfo
 
 # Superpowers brainstorming companion (local mockups)
 .superpowers/

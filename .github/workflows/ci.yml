@@ -35,6 +35,20 @@ jobs:
         env:
           VIOFOSYNC_REQUIRE_NGINX: "1"
 
+  test-v3:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - run: corepack enable && corepack prepare pnpm@12.31.0 --activate
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - run: node scripts/verify-agentic-invariants.mjs
+
   # The tests again on the Docker image's base image, whose SQLite is older
   # than the runner's and rejects some SQL that newer versions accept.
   test-image:
