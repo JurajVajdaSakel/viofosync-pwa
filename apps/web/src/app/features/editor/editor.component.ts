@@ -9,8 +9,6 @@ import {
   signal,
 } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
-import { DialogModule } from 'primeng/dialog';
-import { SplitterModule } from 'primeng/splitter';
 import {
   COLLAGE_LAYOUT_IDS,
   clampTrimBounds,
@@ -29,7 +27,7 @@ import {
   type SaveEditorProjectInput,
   type TimelineSegment,
 } from '@viofosync/shared';
-import { JourneyMapComponent } from '../archive/journey-map.component';
+import { VsDialogComponent, VsTooltipDirective } from '../../shared/ui';
 import { EditorApiService } from './editor-api.service';
 import { EditorCompositorComponent } from './editor-compositor.component';
 import { EditorInspectorComponent } from './editor-inspector.component';
@@ -52,110 +50,110 @@ import { EditorTimelineComponent } from './editor-timeline.component';
 @Component({
   selector: 'vs-editor',
   imports: [
-    DialogModule,
-    SplitterModule,
+    VsDialogComponent,
+    VsTooltipDirective,
     EditorCompositorComponent,
     EditorInspectorComponent,
     EditorTimelineComponent,
-    JourneyMapComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="max-w-[1680px] mx-auto vs-card overflow-hidden">
-      <p-splitter layout="vertical" styleClass="min-h-[820px] border-0">
-        <ng-template #panel>
-          <p-splitter layout="horizontal" styleClass="h-full border-0" [panelSizes]="[64, 36]">
-            <ng-template #panel>
-              <div class="p-2 h-full w-full">
-                <vs-editor-compositor
-                  [capture]="activeLookup()?.capture ?? null"
-                  [activeSegment]="activeSegment()"
-                  [blurBoxes]="project().blurBoxes"
-                  [hud]="project().hud"
-                  [journeys]="dayDetail()?.journeys ?? []"
-                  [playheadTs]="playheadTs()"
-                  [playing]="playing()"
-                  (timeChanged)="onCompositorTime($event)"
-                  (ended)="onCaptureEnded()"
-                  (blurBoxUpdated)="updateBlurBox($event)"
-                />
-              </div>
-            </ng-template>
-            <ng-template #panel>
-              <div class="flex flex-col h-full w-full min-w-0">
-                <div class="h-44 p-2 pb-0 shrink-0">
-                  <vs-journey-map
-                    [journeys]="dayDetail()?.journeys ?? []"
-                    [stops]="dayDetail()?.stops ?? []"
-                    [anomalies]="allAnomalies()"
-                    [currentTs]="playheadTs()"
-                    (seekTimestamp)="seekTo($event)"
-                  />
-                </div>
-                <div class="flex-1 min-h-0">
-                  <vs-editor-inspector
-                    [dayOptions]="dayOptions()"
-                    [selectedDay]="selectedDay()"
-                    [savedProjects]="savedProjects()"
-                    [projectId]="projectId()"
-                    [title]="title()"
-                    [saving]="saving()"
-                    [activeSegment]="activeSegment()"
-                    [channels]="availableChannels()"
-                    [blurBoxes]="project().blurBoxes"
-                    [hud]="project().hud"
-                    [defaultPreset]="project().defaultPreset"
-                    (daySelected)="selectDay($event)"
-                    (projectLoaded)="loadProject($event)"
-                    (titleChange)="title.set($event)"
-                    (saveRequested)="saveProject()"
-                    (newRequested)="resetProject()"
-                    (deleteRequested)="deleteProject()"
-                    (exportRequested)="exportProject()"
-                    (segmentPatched)="patchActiveSegment($event)"
-                    (splitRequested)="splitAtPlayhead()"
-                    (mergeRequested)="mergeSegment($event)"
-                    (addBlurRequested)="addBlurBox()"
-                    (blurUpdated)="updateBlurBox($event)"
-                    (removeBlurRequested)="removeBlurBox($event)"
-                    (hudChanged)="updateHud($event)"
-                    (presetChange)="updatePreset($event)"
-                  />
-                </div>
-              </div>
-            </ng-template>
-          </p-splitter>
-        </ng-template>
-        <ng-template #panel>
-          <vs-editor-timeline
-            class="w-full h-full"
-            [captures]="captures()"
+    <div
+      class="h-[calc(100dvh-76px)] min-h-[540px] w-full vs-card overflow-hidden flex flex-col"
+      (pointermove)="onDividerMove($event)"
+      (pointerup)="draggingDivider = false"
+      (pointercancel)="draggingDivider = false"
+    >
+      <!-- Top Workspace: Compositor Stage + Full-Height Tabbed Inspector -->
+      <div class="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+        <div class="flex-1 min-w-0 min-h-[240px] p-2">
+          <vs-editor-compositor
+            [capture]="activeLookup()?.capture ?? null"
+            [activeSegment]="activeSegment()"
+            [blurBoxes]="project().blurBoxes"
+            [hud]="project().hud"
             [journeys]="dayDetail()?.journeys ?? []"
-            [anomalies]="allAnomalies()"
-            [segments]="project().segments"
-            [selectedSegmentId]="selectedSegmentId() ?? activeSegment()?.id ?? null"
-            [rangeStart]="rangeStart()"
-            [rangeEnd]="rangeEnd()"
-            [inTs]="inTs()"
-            [outTs]="outTs()"
             [playheadTs]="playheadTs()"
             [playing]="playing()"
-            [zoom]="zoom()"
-            (togglePlay)="togglePlay()"
-            (stepFrame)="stepSeconds($event / 30)"
-            (splitRequested)="splitAtPlayhead()"
-            (helpRequested)="helpOpen.set(true)"
-            (zoomChange)="zoom.set($event)"
-            (seekRequested)="seekTo($event)"
-            (segmentSelected)="selectedSegmentId.set($event)"
-            (trimChanged)="applyTrim($event.inTs, $event.outTs)"
-            (boundaryMoved)="moveBoundary($event.index, $event.ts)"
+            (timeChanged)="onCompositorTime($event)"
+            (ended)="onCaptureEnded()"
+            (blurBoxUpdated)="updateBlurBox($event)"
           />
-        </ng-template>
-      </p-splitter>
+        </div>
+        <aside class="w-full lg:w-80 xl:w-96 shrink-0 h-[280px] lg:h-full border-t lg:border-t-0 lg:border-l border-[var(--vs-border)] min-h-0 overflow-hidden">
+          <vs-editor-inspector
+            [dayOptions]="dayOptions()"
+            [selectedDay]="selectedDay()"
+            [savedProjects]="savedProjects()"
+            [projectId]="projectId()"
+            [title]="title()"
+            [saving]="saving()"
+            [activeSegment]="activeSegment()"
+            [channels]="availableChannels()"
+            [blurBoxes]="project().blurBoxes"
+            [hud]="project().hud"
+            [defaultPreset]="project().defaultPreset"
+            [journeys]="dayDetail()?.journeys ?? []"
+            [stops]="dayDetail()?.stops ?? []"
+            [anomalies]="allAnomalies()"
+            [playheadTs]="playheadTs()"
+            (daySelected)="selectDay($event)"
+            (projectLoaded)="loadProject($event)"
+            (titleChange)="title.set($event)"
+            (saveRequested)="saveProject()"
+            (newRequested)="resetProject()"
+            (deleteRequested)="deleteProject()"
+            (exportRequested)="exportProject()"
+            (segmentPatched)="patchActiveSegment($event)"
+            (splitRequested)="splitAtPlayhead()"
+            (mergeRequested)="mergeSegment($event)"
+            (addBlurRequested)="addBlurBox()"
+            (blurUpdated)="updateBlurBox($event)"
+            (removeBlurRequested)="removeBlurBox($event)"
+            (hudChanged)="updateHud($event)"
+            (presetChange)="updatePreset($event)"
+            (seekRequested)="seekTo($event)"
+          />
+        </aside>
+      </div>
+
+      <!-- Draggable Horizontal Timeline Resize Divider -->
+      <div
+        class="h-1.5 shrink-0 bg-[var(--vs-border)] hover:bg-[var(--vs-accent)] cursor-row-resize transition-colors"
+        vsTooltip="Drag up or down to resize the timeline track area"
+        (pointerdown)="startDividerDrag($event)"
+      ></div>
+
+      <!-- Bottom Multi-Track Timeline -->
+      <div class="shrink-0 min-h-0 overflow-hidden" [style.height.px]="timelineHeightPx()">
+        <vs-editor-timeline
+          class="w-full h-full block"
+          [captures]="captures()"
+          [journeys]="dayDetail()?.journeys ?? []"
+          [anomalies]="allAnomalies()"
+          [segments]="project().segments"
+          [selectedSegmentId]="selectedSegmentId() ?? activeSegment()?.id ?? null"
+          [rangeStart]="rangeStart()"
+          [rangeEnd]="rangeEnd()"
+          [inTs]="inTs()"
+          [outTs]="outTs()"
+          [playheadTs]="playheadTs()"
+          [playing]="playing()"
+          [zoom]="zoom()"
+          (togglePlay)="togglePlay()"
+          (stepFrame)="stepSeconds($event / 30)"
+          (splitRequested)="splitAtPlayhead()"
+          (helpRequested)="helpOpen.set(true)"
+          (zoomChange)="zoom.set($event)"
+          (seekRequested)="seekTo($event)"
+          (segmentSelected)="selectedSegmentId.set($event)"
+          (trimChanged)="applyTrim($event.inTs, $event.outTs)"
+          (boundaryMoved)="moveBoundary($event.index, $event.ts)"
+        />
+      </div>
     </div>
 
-    <p-dialog header="Keyboard Shortcuts" [(visible)]="helpOpen" [modal]="true" [style]="{ width: '26rem' }">
+    <vs-dialog header="Keyboard Shortcuts" [(visible)]="helpOpen" maxWidth="26rem">
       <div class="flex flex-col gap-2 text-xs">
         @for (item of shortcutLegend; track item.keys) {
           <div class="flex items-center justify-between border-b border-[var(--vs-border)] pb-1.5">
@@ -164,7 +162,7 @@ import { EditorTimelineComponent } from './editor-timeline.component';
           </div>
         }
       </div>
-    </p-dialog>
+    </vs-dialog>
   `,
 })
 export class EditorComponent implements OnInit {
@@ -186,6 +184,7 @@ export class EditorComponent implements OnInit {
   readonly zoom = signal(1);
   readonly helpOpen = signal(false);
   readonly selectedSegmentId = signal<string | null>(null);
+  readonly timelineHeightPx = signal(240);
 
   readonly rangeStart = signal(0);
   readonly rangeEnd = signal(60);
@@ -193,6 +192,10 @@ export class EditorComponent implements OnInit {
   readonly outTs = signal(60);
   readonly playheadTs = signal(0);
   readonly project = signal<EditorProjectAst>(createDefaultProjectAst(0, 60));
+
+  draggingDivider = false;
+  private dragStartY = 0;
+  private dragStartH = 240;
 
   readonly captures = computed(() => this.dayDetail()?.captures ?? []);
   readonly allAnomalies = computed(() => this.captures().flatMap((c) => c.anomalies));
@@ -213,6 +216,19 @@ export class EditorComponent implements OnInit {
     const target = resolveEditorInitTarget(qp.get('projectId'), qp.get('day'), qp.get('ts'), days);
     if (target.mode === 'project') await this.loadProject(target.id);
     else if (target.mode === 'day') await this.selectDay(target.day, target.focusTs);
+  }
+
+  startDividerDrag(ev: PointerEvent): void {
+    ev.preventDefault();
+    this.draggingDivider = true;
+    this.dragStartY = ev.clientY;
+    this.dragStartH = this.timelineHeightPx();
+  }
+
+  onDividerMove(ev: PointerEvent): void {
+    if (!this.draggingDivider) return;
+    const delta = this.dragStartY - ev.clientY;
+    this.timelineHeightPx.set(Math.max(170, Math.min(420, this.dragStartH + delta)));
   }
 
   @HostListener('window:keydown', ['$event'])
@@ -255,9 +271,7 @@ export class EditorComponent implements OnInit {
 
   async loadProject(id: number): Promise<void> {
     const dto = await this.api.getProject(id);
-    if (dto.date) {
-      await this.selectDay(dto.date, dto.in_ts);
-    }
+    if (dto.date) await this.selectDay(dto.date, dto.in_ts);
     this.projectId.set(dto.id);
     this.title.set(dto.title);
     this.inTs.set(dto.in_ts);
@@ -348,18 +362,15 @@ export class EditorComponent implements OnInit {
   }
 
   splitAtPlayhead(): void {
-    const next = splitSegmentAt(this.project().segments, this.playheadTs());
-    this.project.update((p) => ({ ...p, segments: next }));
+    this.project.update((p) => ({ ...p, segments: splitSegmentAt(p.segments, this.playheadTs()) }));
   }
 
   moveBoundary(index: number, ts: number): void {
-    const next = moveSegmentBoundary(this.project().segments, index, ts);
-    this.project.update((p) => ({ ...p, segments: next }));
+    this.project.update((p) => ({ ...p, segments: moveSegmentBoundary(p.segments, index, ts) }));
   }
 
   mergeSegment(segId: string): void {
-    const next = mergeSegmentWithPrevious(this.project().segments, segId);
-    this.project.update((p) => ({ ...p, segments: next }));
+    this.project.update((p) => ({ ...p, segments: mergeSegmentWithPrevious(p.segments, segId) }));
   }
 
   patchActiveSegment(patch: Partial<Omit<TimelineSegment, 'id' | 'startTs' | 'endTs'>>): void {

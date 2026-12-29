@@ -27,7 +27,6 @@
               }
             ],
             "styles": [
-              "primeicons/primeicons.css",
               "maplibre-gl/dist/maplibre-gl.css",
               "src/styles.css"
             ],

@@ -3,28 +3,13 @@ import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/cor
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
-import { ButtonModule } from 'primeng/button';
-import { InputNumberModule } from 'primeng/inputnumber';
-import { InputTextModule } from 'primeng/inputtext';
-import { MessageModule } from 'primeng/message';
-import { PasswordModule } from 'primeng/password';
-import { SelectModule } from 'primeng/select';
-import { ToggleSwitchModule } from 'primeng/toggleswitch';
 import type { ProbeResultDto } from '@viofosync/shared';
 import { AuthStore } from '../../core/auth.store';
+import { VsButtonComponent, VsMessageComponent, VsPasswordComponent, VsToggleComponent } from '../../shared/ui';
 
 @Component({
   selector: 'vs-setup',
-  imports: [
-    FormsModule,
-    ButtonModule,
-    InputTextModule,
-    InputNumberModule,
-    PasswordModule,
-    SelectModule,
-    ToggleSwitchModule,
-    MessageModule,
-  ],
+  imports: [FormsModule, VsButtonComponent, VsMessageComponent, VsPasswordComponent, VsToggleComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="min-h-dvh flex items-center justify-center p-4 bg-[var(--vs-bg)]">
@@ -38,7 +23,7 @@ import { AuthStore } from '../../core/auth.store';
         </div>
 
         @if (error()) {
-          <p-message severity="error">{{ error() }}</p-message>
+          <vs-message severity="error">{{ error() }}</vs-message>
         }
 
         <form (ngSubmit)="submit()" class="flex flex-col gap-4">
@@ -48,19 +33,20 @@ import { AuthStore } from '../../core/auth.store';
               <div class="flex gap-2">
                 <input
                   id="setup-addr"
-                  pInputText
+                  type="text"
                   [(ngModel)]="address"
                   name="address"
                   placeholder="192.168.1.254"
-                  class="flex-1"
+                  class="vs-input flex-1"
                 />
-                <p-button
+                <vs-button
                   type="button"
                   label="Test"
-                  icon="pi pi-wifi"
+                  icon="wifi"
                   severity="secondary"
                   [loading]="probing()"
-                  (onClick)="testConnection()"
+                  tooltip="Probe the dashcam HTTP API at this address"
+                  (clicked)="testConnection()"
                 />
               </div>
               @if (probeResult(); as pr) {
@@ -71,39 +57,55 @@ import { AuthStore } from '../../core/auth.store';
             </div>
 
             <div class="flex flex-col gap-1.5">
-              <label for="setup-pw" class="text-sm font-medium">Admin Password (min 8 chars)</label>
-              <p-password inputId="setup-pw" [(ngModel)]="password" name="password" [toggleMask]="true" fluid />
+              <label class="text-sm font-medium">Admin Password (min 8 chars)</label>
+              <vs-password [(value)]="password" placeholder="Admin password" autocomplete="new-password" />
             </div>
             <div class="flex flex-col gap-1.5">
-              <label for="setup-pw2" class="text-sm font-medium">Confirm Password</label>
-              <p-password inputId="setup-pw2" [(ngModel)]="confirm" name="confirm" [feedback]="false" [toggleMask]="true" fluid />
+              <label class="text-sm font-medium">Confirm Password</label>
+              <vs-password [(value)]="confirm" placeholder="Confirm password" autocomplete="new-password" />
             </div>
 
             <div class="flex flex-col gap-1.5">
               <label for="setup-scope" class="text-sm font-medium">Primary Sync Scope</label>
-              <p-select inputId="setup-scope" [(ngModel)]="scope" name="scope" [options]="scopeOptions" optionLabel="label" optionValue="value" fluid />
+              <select id="setup-scope" [(ngModel)]="scope" name="scope" class="vs-select w-full">
+                @for (opt of scopeOptions; track opt.value) {
+                  <option [value]="opt.value">{{ opt.label }}</option>
+                }
+              </select>
             </div>
             <div class="flex flex-col gap-1.5">
               <label for="setup-units" class="text-sm font-medium">Distance Units</label>
-              <p-select inputId="setup-units" [(ngModel)]="units" name="units" [options]="unitOptions" optionLabel="label" optionValue="value" fluid />
+              <select id="setup-units" [(ngModel)]="units" name="units" class="vs-select w-full">
+                @for (opt of unitOptions; track opt.value) {
+                  <option [value]="opt.value">{{ opt.label }}</option>
+                }
+              </select>
             </div>
 
             <div class="flex flex-col gap-1.5">
               <label for="setup-days" class="text-sm font-medium">Retention Max Days (0 = off)</label>
-              <p-inputnumber inputId="setup-days" [(ngModel)]="retentionDays" name="retentionDays" [min]="0" [max]="3650" fluid />
+              <input id="setup-days" type="number" [(ngModel)]="retentionDays" name="retentionDays" min="0" max="3650" class="vs-input w-full" />
             </div>
             <div class="flex flex-col gap-1.5">
               <label for="setup-quota" class="text-sm font-medium">Recordings Quota GiB (0 = FS)</label>
-              <p-inputnumber inputId="setup-quota" [(ngModel)]="quotaGb" name="quotaGb" [min]="0" fluid />
+              <input id="setup-quota" type="number" [(ngModel)]="quotaGb" name="quotaGb" min="0" class="vs-input w-full" />
             </div>
 
             <div class="flex items-center gap-2 sm:col-span-2">
-              <p-toggleswitch inputId="setup-geo" [(ngModel)]="geocode" name="geocode" />
-              <label for="setup-geo" class="text-sm">Enable reverse-geocoding street names</label>
+              <vs-toggle [(checked)]="geocode" ariaLabel="Enable reverse geocoding" tooltip="Look up street names for journey start and end points" />
+              <span class="text-sm">Enable reverse-geocoding street names</span>
             </div>
           </div>
 
-          <p-button type="submit" label="Complete Setup" icon="pi pi-check" [loading]="busy()" fluid />
+          <vs-button
+            type="submit"
+            label="Complete Setup"
+            icon="check"
+            size="md"
+            [loading]="busy()"
+            [fluid]="true"
+            tooltip="Save initial configuration and launch ViofoSync"
+          />
         </form>
       </div>
     </div>

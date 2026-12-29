@@ -1,11 +1,11 @@
 import { ScrollingModule } from '@angular/cdk/scrolling';
 import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
-import { TagModule } from 'primeng/tag';
 import type { ArchiveCaptureGroupDto } from '@viofosync/shared';
+import { VsTagComponent, VsTooltipDirective } from '../../shared/ui';
 
 @Component({
   selector: 'vs-archive-capture-list',
-  imports: [ScrollingModule, TagModule],
+  imports: [ScrollingModule, VsTagComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="vs-card overflow-hidden">
@@ -17,6 +17,7 @@ import type { ArchiveCaptureGroupDto } from '@viofosync/shared';
             type="button"
             *cdkVirtualFor="let cap of captures(); trackBy: trackByCap"
             (click)="selected.emit(cap.key_ts)"
+            [vsTooltip]="'Play capture recorded at ' + formatClock(cap.key_ts)"
             class="w-full h-[66px] px-3 border-b border-[var(--vs-border)] flex items-center gap-3 text-left text-xs cursor-pointer"
             [class]="activeKeyTs() === cap.key_ts ? 'bg-[var(--vs-surface-alt)]' : 'hover:bg-[var(--vs-surface-alt)]/60'"
           >
@@ -27,16 +28,16 @@ import type { ArchiveCaptureGroupDto } from '@viofosync/shared';
               class="w-20 h-11 object-cover rounded bg-black shrink-0"
             />
             <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-1.5">
+              <div class="flex flex-wrap items-center gap-1.5">
                 <span class="font-mono font-medium">{{ formatClock(cap.key_ts) }}</span>
                 @for (ch of cap.channels; track ch) {
-                  <p-tag severity="secondary" [value]="ch.toUpperCase()" />
+                  <vs-tag severity="secondary" [value]="ch.toUpperCase()" />
                 }
                 @if (cap.kind !== 'normal') {
-                  <p-tag [severity]="cap.kind === 'ro' ? 'danger' : 'info'" [value]="cap.kind.toUpperCase()" />
+                  <vs-tag [severity]="cap.kind === 'ro' ? 'danger' : 'info'" [value]="cap.kind.toUpperCase()" />
                 }
                 @if (cap.anomalies.length > 0) {
-                  <p-tag severity="danger" value="Hard Brake" />
+                  <vs-tag severity="danger" value="Hard Brake" tooltip="Detected hard-braking GPS anomaly" />
                 }
               </div>
               <div class="text-[11px] text-[var(--vs-muted)] mt-0.5">{{ Math.round(cap.duration_s) }}s</div>

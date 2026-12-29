@@ -1,12 +1,10 @@
-import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ButtonModule } from 'primeng/button';
-import { InputNumberModule } from 'primeng/inputnumber';
-import { InputTextModule } from 'primeng/inputtext';
-import { SelectModule } from 'primeng/select';
-import { ToggleSwitchModule } from 'primeng/toggleswitch';
 import type {
+  ArchiveJourneyDto,
+  ArchiveStopDto,
   BlurBox,
+  ClipAnomalyDto,
   CollageLayoutId,
   EditorProjectDto,
   ExportPresetId,
@@ -14,6 +12,10 @@ import type {
   PipPosition,
   TimelineSegment,
 } from '@viofosync/shared';
+import { JourneyMapComponent } from '../archive/journey-map.component';
+import { VsButtonComponent, VsToggleComponent, VsTooltipDirective } from '../../shared/ui';
+
+type InspectorTab = 'segment' | 'effects' | 'map';
 
 const LAYOUT_OPTS: Array<{ label: string; value: CollageLayoutId }> = [
   { label: 'Hero + Split', value: 'hero_split' },
@@ -39,128 +41,188 @@ const PRESET_OPTS: Array<{ label: string; value: ExportPresetId }> = [
   { label: 'Evidence ZIP', value: 'evidence_zip' },
 ];
 
-const UNIT_OPTS: Array<{ label: string; value: 'km' | 'miles' }> = [
-  { label: 'km/h', value: 'km' },
-  { label: 'mph', value: 'miles' },
-];
-
 @Component({
   selector: 'vs-editor-inspector',
-  imports: [FormsModule, ButtonModule, InputNumberModule, InputTextModule, SelectModule, ToggleSwitchModule],
+  imports: [FormsModule, JourneyMapComponent, VsButtonComponent, VsToggleComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="flex flex-col gap-3 p-2 text-xs overflow-y-auto h-full">
-      <!-- Project persistence header -->
-      <div class="vs-surface-alt rounded-lg p-2.5 flex flex-col gap-2">
+    <div class="flex flex-col h-full min-h-0 text-xs">
+      <!-- Fixed project bar (always visible) -->
+      <div class="p-2.5 border-b border-[var(--vs-border)] vs-surface-alt flex flex-col gap-2 shrink-0">
         <div class="flex items-center gap-1.5">
-          <p-select
+          <select
             [ngModel]="selectedDay()"
             (ngModelChange)="daySelected.emit($event)"
-            [options]="dayOptions()"
-            placeholder="Day"
-            class="flex-1 min-w-0"
-          />
-          <p-select
+            class="vs-select flex-1"
+            vsTooltip="Switch archived day loaded into the editor"
+            aria-label="Select day"
+          >
+            @for (d of dayOptions(); track d) {
+              <option [value]="d">{{ d }}</option>
+            }
+          </select>
+          <select
             [ngModel]="projectId()"
-            (ngModelChange)="projectLoaded.emit($event)"
-            [options]="savedProjects()"
-            optionLabel="title"
-            optionValue="id"
-            placeholder="Load saved..."
-            class="flex-1 min-w-0"
-          />
+            (ngModelChange)="onProjectChange($event)"
+            class="vs-select flex-1"
+            vsTooltip="Load a previously saved edit project"
+            aria-label="Load saved project"
+          >
+            <option [ngValue]="null">Saved edits...</option>
+            @for (p of savedProjects(); track p.id) {
+              <option [ngValue]="p.id">{{ p.title }}</option>
+            }
+          </select>
         </div>
         <input
-          pInputText
+          type="text"
           [ngModel]="title()"
           (ngModelChange)="titleChange.emit($event)"
           placeholder="Project title"
-          class="w-full"
+          vsTooltip="Name your timeline project before saving or exporting"
+          class="vs-input w-full"
         />
         <div class="flex flex-wrap items-center gap-1.5">
-          <p-button label="Save" icon="pi pi-save" size="small" [loading]="saving()" (onClick)="saveRequested.emit()" />
-          <p-button label="New" size="small" severity="secondary" (onClick)="newRequested.emit()" />
+          <vs-button label="Save" icon="save" size="xs" [loading]="saving()" tooltip="Save project AST to database" (clicked)="saveRequested.emit()" />
+          <vs-button label="New" size="xs" severity="secondary" tooltip="Reset timeline to a fresh edit" (clicked)="newRequested.emit()" />
           @if (projectId()) {
-            <p-button icon="pi pi-trash" size="small" severity="danger" ariaLabel="Delete project" (onClick)="deleteRequested.emit()" />
+            <vs-button icon="trash" size="xs" severity="danger" tooltip="Delete saved project" ariaLabel="Delete project" (clicked)="deleteRequested.emit()" />
           }
-          <p-button label="Export" icon="pi pi-upload" size="small" severity="success" class="ml-auto" (onClick)="exportRequested.emit()" />
+          <vs-button label="Export" icon="upload" size="xs" severity="success" class="ml-auto" tooltip="Save and open this edit in Exports" (clicked)="exportRequested.emit()" />
         </div>
       </div>
 
-      <!-- Active Segment -->
-      @if (activeSegment(); as seg) {
-        <div class="vs-surface-alt rounded-lg p-2.5 flex flex-col gap-2">
-          <div class="font-semibold text-[11px] uppercase text-[var(--vs-muted)]">Active Segment</div>
-          <div class="grid grid-cols-2 gap-2">
-            <label class="flex flex-col gap-1">
-              Layout
-              <p-select [ngModel]="seg.layout" (ngModelChange)="patchSeg({ layout: $event })" [options]="layoutOpts" optionLabel="label" optionValue="value" />
-            </label>
-            <label class="flex flex-col gap-1">
-              Main Camera
-              <p-select [ngModel]="seg.mainChannel" (ngModelChange)="patchSeg({ mainChannel: $event })" [options]="channelOptions()" optionLabel="label" optionValue="value" />
-            </label>
-            <label class="flex flex-col gap-1">
-              PiP Camera
-              <p-select [ngModel]="seg.pipChannel ?? null" (ngModelChange)="patchSeg({ pipChannel: $event })" [options]="pipChannelOptions()" optionLabel="label" optionValue="value" />
-            </label>
-            <label class="flex flex-col gap-1">
-              PiP Corner
-              <p-select [ngModel]="seg.pipPosition ?? 'top_right'" (ngModelChange)="patchSeg({ pipPosition: $event })" [options]="pipCorners" optionLabel="label" optionValue="value" />
-            </label>
-            <label class="flex flex-col gap-1">
-              PiP Scale
-              <input type="range" min="0.18" max="0.42" step="0.02" [ngModel]="seg.pipScale ?? 0.26" (ngModelChange)="patchSeg({ pipScale: +$event })" />
-            </label>
-            <label class="flex flex-col gap-1">
-              PiP Opacity
-              <input type="range" min="0.3" max="1" step="0.05" [ngModel]="seg.pipOpacity ?? 1" (ngModelChange)="patchSeg({ pipOpacity: +$event })" />
-            </label>
-          </div>
-          <div class="flex items-center justify-between pt-1">
-            <label class="flex items-center gap-2">
-              <p-toggleswitch [ngModel]="!!seg.muted" (ngModelChange)="patchSeg({ muted: $event })" />
-              <span>Mute audio</span>
-            </label>
-            <div class="flex gap-1">
-              <p-button label="Split" size="small" severity="secondary" (onClick)="splitRequested.emit()" />
-              <p-button label="Merge Prev" size="small" severity="secondary" (onClick)="mergeRequested.emit(seg.id)" />
-            </div>
-          </div>
-        </div>
-      }
-
-      <!-- Privacy Blur Boxes -->
-      <div class="vs-surface-alt rounded-lg p-2.5 flex flex-col gap-2">
-        <div class="flex items-center justify-between">
-          <span class="font-semibold text-[11px] uppercase text-[var(--vs-muted)]">Privacy Blur ({{ blurBoxes().length }})</span>
-          <p-button label="Add Blur" icon="pi pi-plus" size="small" severity="secondary" (onClick)="addBlurRequested.emit()" />
-        </div>
-        @for (box of blurBoxes(); track box.id) {
-          <div class="flex items-center gap-1.5 bg-[var(--vs-surface)] rounded p-1.5">
-            <p-select [ngModel]="box.channel" (ngModelChange)="updateBlur(box, { channel: $event })" [options]="channelOptions()" optionLabel="label" optionValue="value" class="w-24" />
-            <p-inputnumber [ngModel]="box.strength" (ngModelChange)="updateBlur(box, { strength: $event ?? 16 })" [min]="2" [max]="60" suffix="px" class="w-20" />
-            <p-button icon="pi pi-times" size="small" severity="danger" ariaLabel="Remove blur" class="ml-auto" (onClick)="removeBlurRequested.emit(box.id)" />
-          </div>
+      <!-- Inspector Tabs -->
+      <div class="flex items-center border-b border-[var(--vs-border)] px-2 pt-1.5 gap-1 shrink-0">
+        @for (t of tabs; track t.id) {
+          <button
+            type="button"
+            (click)="activeTab.set(t.id)"
+            [vsTooltip]="t.tip"
+            class="px-2.5 py-1.5 text-[11px] font-medium rounded-t-md border-b-2 cursor-pointer"
+            [class]="activeTab() === t.id ? 'border-[var(--vs-accent)] text-[var(--vs-fg)]' : 'border-transparent text-[var(--vs-muted)] hover:text-[var(--vs-fg)]'"
+          >
+            {{ t.label }}
+          </button>
         }
       </div>
 
-      <!-- HUD Burn-In & Export Preset -->
-      <div class="vs-surface-alt rounded-lg p-2.5 flex flex-col gap-2">
-        <div class="flex items-center justify-between">
-          <span class="font-semibold text-[11px] uppercase text-[var(--vs-muted)]">Telemetry HUD</span>
-          <p-toggleswitch [ngModel]="hud().enabled" (ngModelChange)="patchHud({ enabled: $event })" />
-        </div>
-        <div class="grid grid-cols-2 gap-1.5">
-          <label class="flex items-center gap-1.5"><p-toggleswitch [ngModel]="hud().showSpeed" (ngModelChange)="patchHud({ showSpeed: $event })" /> Speed</label>
-          <label class="flex items-center gap-1.5"><p-toggleswitch [ngModel]="hud().showTimestamp" (ngModelChange)="patchHud({ showTimestamp: $event })" /> Time</label>
-          <label class="flex items-center gap-1.5"><p-toggleswitch [ngModel]="hud().showCoords" (ngModelChange)="patchHud({ showCoords: $event })" /> Coords</label>
-          <label class="flex items-center gap-1.5"><p-toggleswitch [ngModel]="hud().showMiniTrace" (ngModelChange)="patchHud({ showMiniTrace: $event })" /> Trace</label>
-        </div>
-        <div class="grid grid-cols-2 gap-2 pt-1">
-          <p-select [ngModel]="hud().units" (ngModelChange)="patchHud({ units: $event })" [options]="unitOpts" optionLabel="label" optionValue="value" />
-          <p-select [ngModel]="defaultPreset()" (ngModelChange)="presetChange.emit($event)" [options]="presetOpts" optionLabel="label" optionValue="value" />
-        </div>
+      <!-- Scrollable Tab Body -->
+      <div class="flex-1 min-h-0 overflow-y-auto p-2.5 flex flex-col gap-2.5">
+        @if (activeTab() === 'segment') {
+          @if (activeSegment(); as seg) {
+            <div class="vs-surface-alt rounded-lg p-2.5 flex flex-col gap-2">
+              <div class="font-semibold text-[11px] uppercase text-[var(--vs-muted)]">Active Segment</div>
+              <div class="grid grid-cols-2 gap-2">
+                <label class="flex flex-col gap-1" vsTooltip="Collage/PiP layout for this segment">
+                  Layout
+                  <select [ngModel]="seg.layout" (ngModelChange)="patchSeg({ layout: $event })" class="vs-select">
+                    @for (o of layoutOpts; track o.value) {
+                      <option [value]="o.value">{{ o.label }}</option>
+                    }
+                  </select>
+                </label>
+                <label class="flex flex-col gap-1" vsTooltip="Primary camera shown in the Hero slot">
+                  Main Camera
+                  <select [ngModel]="seg.mainChannel" (ngModelChange)="patchSeg({ mainChannel: $event })" class="vs-select">
+                    @for (c of channels(); track c) {
+                      <option [value]="c">{{ c.toUpperCase() }}</option>
+                    }
+                  </select>
+                </label>
+                <label class="flex flex-col gap-1" vsTooltip="Secondary lens used inside the PiP inset">
+                  PiP Camera
+                  <select [ngModel]="seg.pipChannel ?? ''" (ngModelChange)="patchSeg({ pipChannel: $event || null })" class="vs-select">
+                    <option value="">None</option>
+                    @for (c of channels(); track c) {
+                      <option [value]="c">{{ c.toUpperCase() }}</option>
+                    }
+                  </select>
+                </label>
+                <label class="flex flex-col gap-1" vsTooltip="Corner placement for Dual PiP inset">
+                  PiP Corner
+                  <select [ngModel]="seg.pipPosition ?? 'top_right'" (ngModelChange)="patchSeg({ pipPosition: $event })" class="vs-select">
+                    @for (o of pipCorners; track o.value) {
+                      <option [value]="o.value">{{ o.label }}</option>
+                    }
+                  </select>
+                </label>
+                <label class="flex flex-col gap-1" vsTooltip="Size of PiP overlay relative to main frame">
+                  PiP Scale
+                  <input type="range" min="0.18" max="0.42" step="0.02" [ngModel]="seg.pipScale ?? 0.26" (ngModelChange)="patchSeg({ pipScale: +$event })" />
+                </label>
+                <label class="flex flex-col gap-1" vsTooltip="Transparency of PiP overlay">
+                  PiP Opacity
+                  <input type="range" min="0.3" max="1" step="0.05" [ngModel]="seg.pipOpacity ?? 1" (ngModelChange)="patchSeg({ pipOpacity: +$event })" />
+                </label>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <label class="flex items-center gap-2">
+                  <vs-toggle [checked]="!!seg.muted" (checkedChange)="patchSeg({ muted: $event })" tooltip="Mute audio during this segment (M)" ariaLabel="Mute audio" />
+                  <span>Mute</span>
+                </label>
+                <div class="flex gap-1">
+                  <vs-button label="Split" icon="scissors" size="xs" severity="secondary" tooltip="Split active segment at playhead (S)" (clicked)="splitRequested.emit()" />
+                  <vs-button label="Merge Prev" size="xs" severity="secondary" tooltip="Merge this segment into the previous segment" (clicked)="mergeRequested.emit(seg.id)" />
+                </div>
+              </div>
+            </div>
+          } @else {
+            <div class="text-[var(--vs-muted)] text-center py-6">Select a day or segment to edit.</div>
+          }
+        } @else if (activeTab() === 'effects') {
+          <div class="vs-surface-alt rounded-lg p-2.5 flex flex-col gap-2">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-[11px] uppercase text-[var(--vs-muted)]">Privacy Blur ({{ blurBoxes().length }})</span>
+              <vs-button label="Add Blur" icon="plus" size="xs" severity="secondary" tooltip="Add a draggable blur box to redact plates or faces (B)" (clicked)="addBlurRequested.emit()" />
+            </div>
+            @for (box of blurBoxes(); track box.id) {
+              <div class="flex items-center gap-1.5 bg-[var(--vs-surface)] rounded p-1.5">
+                <select [ngModel]="box.channel" (ngModelChange)="updateBlur(box, { channel: $event })" class="vs-select w-24">
+                  @for (c of channels(); track c) {
+                    <option [value]="c">{{ c.toUpperCase() }}</option>
+                  }
+                </select>
+                <input type="number" min="2" max="60" [ngModel]="box.strength" (ngModelChange)="updateBlur(box, { strength: +($event || 16) })" class="vs-input w-20" vsTooltip="Blur radius in pixels" />
+                <vs-button icon="close" size="xs" severity="danger" tooltip="Remove blur box" ariaLabel="Remove blur" class="ml-auto" (clicked)="removeBlurRequested.emit(box.id)" />
+              </div>
+            }
+          </div>
+
+          <div class="vs-surface-alt rounded-lg p-2.5 flex flex-col gap-2">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-[11px] uppercase text-[var(--vs-muted)]">Telemetry HUD</span>
+              <vs-toggle [checked]="hud().enabled" (checkedChange)="patchHud({ enabled: $event })" tooltip="Burn speed, timestamp, coordinates, and route trace into exports" ariaLabel="Enable HUD" />
+            </div>
+            <div class="grid grid-cols-2 gap-1.5">
+              <label class="flex items-center gap-1.5"><vs-toggle [checked]="hud().showSpeed" (checkedChange)="patchHud({ showSpeed: $event })" ariaLabel="Show speed" /> Speed</label>
+              <label class="flex items-center gap-1.5"><vs-toggle [checked]="hud().showTimestamp" (checkedChange)="patchHud({ showTimestamp: $event })" ariaLabel="Show timestamp" /> Time</label>
+              <label class="flex items-center gap-1.5"><vs-toggle [checked]="hud().showCoords" (checkedChange)="patchHud({ showCoords: $event })" ariaLabel="Show coordinates" /> Coords</label>
+              <label class="flex items-center gap-1.5"><vs-toggle [checked]="hud().showMiniTrace" (checkedChange)="patchHud({ showMiniTrace: $event })" ariaLabel="Show mini trace" /> Trace</label>
+            </div>
+            <div class="grid grid-cols-2 gap-2 pt-1">
+              <select [ngModel]="hud().units" (ngModelChange)="patchHud({ units: $event })" class="vs-select" vsTooltip="Speed units shown on HUD">
+                <option value="km">km/h</option>
+                <option value="miles">mph</option>
+              </select>
+              <select [ngModel]="defaultPreset()" (ngModelChange)="presetChange.emit($event)" class="vs-select" vsTooltip="Default export preset for this project">
+                @for (p of presetOpts; track p.value) {
+                  <option [value]="p.value">{{ p.label }}</option>
+                }
+              </select>
+            </div>
+          </div>
+        } @else {
+          <div class="flex-1 min-h-[260px]">
+            <vs-journey-map
+              [journeys]="journeys()"
+              [stops]="stops()"
+              [anomalies]="anomalies()"
+              [currentTs]="playheadTs()"
+              (seekTimestamp)="seekRequested.emit($event)"
+            />
+          </div>
+        }
       </div>
     </div>
   `,
@@ -177,6 +239,10 @@ export class EditorInspectorComponent {
   readonly blurBoxes = input<readonly BlurBox[]>([]);
   readonly hud = input.required<HudBurnInOptions>();
   readonly defaultPreset = input<ExportPresetId>('mp4_h264');
+  readonly journeys = input<readonly ArchiveJourneyDto[]>([]);
+  readonly stops = input<readonly ArchiveStopDto[]>([]);
+  readonly anomalies = input<readonly ClipAnomalyDto[]>([]);
+  readonly playheadTs = input<number | null>(null);
 
   readonly daySelected = output<string>();
   readonly projectLoaded = output<number>();
@@ -193,18 +259,22 @@ export class EditorInspectorComponent {
   readonly removeBlurRequested = output<string>();
   readonly hudChanged = output<HudBurnInOptions>();
   readonly presetChange = output<ExportPresetId>();
+  readonly seekRequested = output<number>();
+
+  readonly activeTab = signal<InspectorTab>('segment');
+  readonly tabs: ReadonlyArray<{ id: InspectorTab; label: string; tip: string }> = [
+    { id: 'segment', label: 'Segment', tip: 'Layout, camera angle, PiP, and audio settings' },
+    { id: 'effects', label: 'Blur & HUD', tip: 'Privacy redaction boxes, HUD burn-in, and preset' },
+    { id: 'map', label: 'Map', tip: 'Interactive journey map synced with playhead' },
+  ];
 
   readonly layoutOpts = LAYOUT_OPTS;
   readonly pipCorners = PIP_CORNERS;
   readonly presetOpts = PRESET_OPTS;
-  readonly unitOpts = UNIT_OPTS;
 
-  channelOptions(): Array<{ label: string; value: string }> {
-    return this.channels().map((c) => ({ label: c.toUpperCase(), value: c }));
-  }
-
-  pipChannelOptions(): Array<{ label: string; value: string | null }> {
-    return [{ label: 'None', value: null }, ...this.channels().map((c) => ({ label: c.toUpperCase(), value: c }))];
+  onProjectChange(val: number | string | null): void {
+    const id = val === null || val === '' ? null : Number(val);
+    if (id !== null && Number.isFinite(id)) this.projectLoaded.emit(id);
   }
 
   patchSeg(patch: Partial<Omit<TimelineSegment, 'id' | 'startTs' | 'endTs'>>): void {

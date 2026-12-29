@@ -3,17 +3,14 @@ import { HttpClient } from '@angular/common/http';
 import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
-import { ButtonModule } from 'primeng/button';
-import { InputTextModule } from 'primeng/inputtext';
-import { SelectModule } from 'primeng/select';
-import { TagModule } from 'primeng/tag';
 import type { LogEntryDto, LogsResponseDto } from '@viofosync/shared';
 import { formatTime } from '../../core/format';
 import { WsProgressService } from '../../core/ws-progress.service';
+import { VsButtonComponent, VsTagComponent, VsTooltipDirective } from '../../shared/ui';
 
 @Component({
   selector: 'vs-logs',
-  imports: [ScrollingModule, FormsModule, ButtonModule, InputTextModule, SelectModule, TagModule],
+  imports: [ScrollingModule, FormsModule, VsButtonComponent, VsTagComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="max-w-7xl mx-auto flex flex-col gap-4">
@@ -22,21 +19,24 @@ import { WsProgressService } from '../../core/ws-progress.service';
           <h1 class="text-xl font-semibold">Application Logs</h1>
           <p class="text-xs text-[var(--vs-muted)]">Virtualized SQLite ring buffer with live WebSocket tail</p>
         </div>
-        <p-button label="Refresh" icon="pi pi-refresh" size="small" (onClick)="load()" />
+        <vs-button label="Refresh" icon="refresh" size="sm" tooltip="Reload logs from SQLite" (clicked)="load()" />
       </div>
 
       <div class="vs-card p-3 flex flex-wrap items-center gap-2">
-        <p-select
+        <select
           [ngModel]="level()"
           (ngModelChange)="level.set($event); load()"
-          [options]="levels"
-          optionLabel="label"
-          optionValue="value"
-          class="w-36"
-        />
-        <input pInputText [ngModel]="loggerFilter()" (ngModelChange)="loggerFilter.set($event)" placeholder="Logger filter..." class="w-44" />
-        <input pInputText [ngModel]="search()" (ngModelChange)="search.set($event)" placeholder="Search messages..." class="flex-1 min-w-44" />
-        <p-button label="Apply" size="small" severity="secondary" (onClick)="load()" />
+          class="vs-select w-36"
+          vsTooltip="Minimum log severity to show"
+          aria-label="Log level"
+        >
+          @for (l of levels; track l.value) {
+            <option [value]="l.value">{{ l.label }}</option>
+          }
+        </select>
+        <input type="text" [ngModel]="loggerFilter()" (ngModelChange)="loggerFilter.set($event)" placeholder="Logger filter..." class="vs-input w-44" vsTooltip="Filter by subsystem logger name" />
+        <input type="text" [ngModel]="search()" (ngModelChange)="search.set($event)" placeholder="Search messages..." class="vs-input flex-1 min-w-44" (keyup.enter)="load()" />
+        <vs-button label="Apply" size="sm" severity="secondary" tooltip="Apply log filters" (clicked)="load()" />
       </div>
 
       <div class="vs-card overflow-hidden">
@@ -49,11 +49,11 @@ import { WsProgressService } from '../../core/ws-progress.service';
               class="h-[62px] px-3 border-b border-[var(--vs-border)] flex flex-col justify-center gap-0.5 text-xs"
             >
               <div class="flex items-center gap-2">
-                <p-tag [severity]="severity(e.level)" [value]="e.level" />
+                <vs-tag [severity]="severity(e.level)" [value]="e.level" />
                 <span class="font-mono text-[var(--vs-muted)]">{{ e.logger }}</span>
                 <span class="text-[var(--vs-muted)] ml-auto">{{ formatTime(e.ts) }}</span>
               </div>
-              <div class="truncate font-mono" [title]="e.exc_text || e.message">{{ e.message }}</div>
+              <div class="truncate font-mono" [vsTooltip]="e.exc_text || e.message">{{ e.message }}</div>
             </div>
           </cdk-virtual-scroll-viewport>
         }

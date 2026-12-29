@@ -1,9 +1,5 @@
 import { ChangeDetectionStrategy, Component, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ButtonModule } from 'primeng/button';
-import { InputTextModule } from 'primeng/inputtext';
-import { SelectModule } from 'primeng/select';
-import { TagModule } from 'primeng/tag';
 import type {
   CreateExportJobInput,
   DetectedEncodersDto,
@@ -12,6 +8,7 @@ import type {
   ExportPresetId,
   ExportPresetSpecDto,
 } from '@viofosync/shared';
+import { VsButtonComponent, VsTagComponent, VsTooltipDirective } from '../../shared/ui';
 
 const ENCODER_PREFS: Array<{ label: string; value: ExportEncoderPref }> = [
   { label: 'Auto (HW preferred)', value: 'auto' },
@@ -24,30 +21,32 @@ const ENCODER_PREFS: Array<{ label: string; value: ExportEncoderPref }> = [
 
 @Component({
   selector: 'vs-export-preset-picker',
-  imports: [FormsModule, ButtonModule, InputTextModule, SelectModule, TagModule],
+  imports: [FormsModule, VsButtonComponent, VsTagComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="vs-card p-4 flex flex-col gap-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
-          <p-button
+          <vs-button
             label="Saved Project"
-            size="small"
+            size="sm"
             [severity]="mode() === 'project' ? 'primary' : 'secondary'"
-            (onClick)="mode.set('project')"
+            tooltip="Export a saved Studio NLE timeline project"
+            (clicked)="mode.set('project')"
           />
-          <p-button
+          <vs-button
             label="Archive Day"
-            size="small"
+            size="sm"
             [severity]="mode() === 'day' ? 'primary' : 'secondary'"
-            (onClick)="mode.set('day')"
+            tooltip="Export footage directly from an archived day"
+            (clicked)="mode.set('day')"
           />
         </div>
         @if (encoders(); as enc) {
           <div class="flex items-center gap-1.5 text-xs">
             <span class="text-[var(--vs-muted)]">Detected:</span>
-            <p-tag severity="info" [value]="enc.preferred_h264" />
-            <p-tag severity="secondary" [value]="enc.preferred_hevc" />
+            <vs-tag severity="info" [value]="enc.preferred_h264" tooltip="Preferred H.264 encoder detected at startup" />
+            <vs-tag severity="secondary" [value]="enc.preferred_hevc" tooltip="Preferred HEVC encoder detected at startup" />
           </div>
         }
       </div>
@@ -56,39 +55,56 @@ const ENCODER_PREFS: Array<{ label: string; value: ExportEncoderPref }> = [
         @if (mode() === 'project') {
           <label class="flex flex-col gap-1">
             Editor Project
-            <p-select
+            <select
               [ngModel]="selectedProjectId()"
-              (ngModelChange)="selectedProjectId.set($event)"
-              [options]="projects()"
-              optionLabel="title"
-              optionValue="id"
-              placeholder="Choose project"
-            />
+              (ngModelChange)="onProjectChange($event)"
+              class="vs-select"
+              vsTooltip="Choose which saved timeline project to export"
+            >
+              <option [ngValue]="null">Choose project</option>
+              @for (p of projects(); track p.id) {
+                <option [ngValue]="p.id">{{ p.title }}</option>
+              }
+            </select>
           </label>
         } @else {
           <label class="flex flex-col gap-1">
             Archive Day
-            <p-select
+            <select
               [ngModel]="selectedDay()"
               (ngModelChange)="selectedDay.set($event)"
-              [options]="days()"
-              placeholder="Choose day"
-            />
+              class="vs-select"
+              vsTooltip="Choose which archived day to export"
+            >
+              @for (d of days(); track d) {
+                <option [value]="d">{{ d }}</option>
+              }
+            </select>
           </label>
         }
         <label class="flex flex-col gap-1">
           Encoder Preference
-          <p-select
+          <select
             [ngModel]="encoderPref()"
             (ngModelChange)="encoderPref.set($event)"
-            [options]="encoderPrefs"
-            optionLabel="label"
-            optionValue="value"
-          />
+            class="vs-select"
+            vsTooltip="Hardware encoder preference (falls back to software if unavailable)"
+          >
+            @for (ep of encoderPrefs; track ep.value) {
+              <option [value]="ep.value">{{ ep.label }}</option>
+            }
+          </select>
         </label>
         <label class="flex flex-col gap-1">
           Output Title (optional)
-          <input pInputText [ngModel]="title()" (ngModelChange)="title.set($event)" placeholder="e.g. Intersection clip" />
+          <input
+            type="text"
+            [ngModel]="title()"
+            (ngModelChange)="title.set($event)"
+            placeholder="e.g. Intersection clip"
+            class="vs-input"
+            vsTooltip="Optional label shown in the Exports list and share page"
+          />
         </label>
       </div>
 
@@ -97,12 +113,13 @@ const ENCODER_PREFS: Array<{ label: string; value: ExportEncoderPref }> = [
           <button
             type="button"
             (click)="selectedPreset.set(p.id)"
+            [vsTooltip]="p.description"
             class="text-left rounded-lg p-3 border cursor-pointer flex flex-col gap-1"
             [class]="selectedPreset() === p.id ? 'vs-surface-alt border-[var(--vs-accent)]' : 'border-[var(--vs-border)] hover:bg-[var(--vs-surface-alt)]/60'"
           >
             <div class="flex items-center justify-between text-xs font-semibold">
               <span>{{ p.label }}</span>
-              <p-tag severity="secondary" [value]="'.' + p.ext" />
+              <vs-tag severity="secondary" [value]="'.' + p.ext" />
             </div>
             <span class="text-[11px] text-[var(--vs-muted)]">{{ p.description }}</span>
           </button>
@@ -110,11 +127,13 @@ const ENCODER_PREFS: Array<{ label: string; value: ExportEncoderPref }> = [
       </div>
 
       <div class="flex justify-end">
-        <p-button
+        <vs-button
           label="Start Export"
-          icon="pi pi-play"
+          icon="play"
+          size="md"
           [loading]="submitting()"
-          (onClick)="submit()"
+          tooltip="Queue this export job for background FFmpeg rendering"
+          (clicked)="submit()"
         />
       </div>
     </div>
@@ -139,6 +158,10 @@ export class ExportPresetPickerComponent {
   readonly selectedPreset = signal<ExportPresetId>('mp4_h264');
   readonly encoderPref = signal<ExportEncoderPref>('auto');
   readonly title = signal('');
+
+  onProjectChange(val: number | string | null): void {
+    this.selectedProjectId.set(val === null || val === '' ? null : Number(val));
+  }
 
   applyInitial(src: { mode: 'project' | 'day'; projectId: number | null; day: string | null }): void {
     this.mode.set(src.mode);

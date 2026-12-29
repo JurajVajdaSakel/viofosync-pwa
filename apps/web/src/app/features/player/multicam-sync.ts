@@ -23,6 +23,18 @@ export function saveMirrorPrefs(prefs: MirrorMap): void {
   }
 }
 
+export function releaseVideoElements(videos: readonly HTMLVideoElement[]): void {
+  for (const v of videos) {
+    try {
+      v.pause();
+      v.removeAttribute('src');
+      v.load?.();
+    } catch {
+      // Ignore detached DOM errors
+    }
+  }
+}
+
 export interface VideoSlotHandle {
   channel: CameraChannel;
   video: HTMLVideoElement;
@@ -30,11 +42,9 @@ export interface VideoSlotHandle {
 
 /**
  * Master-follower multi-channel synchronization engine:
- * - Master (`front` or first active slot) drives audio + timeline clock.
- * - Followers align via `computeDriftCorrection()` on `requestVideoFrameCallback`
- *   (falling back to `requestAnimationFrame`).
- * - Group buffering lock pauses healthy peers when any active lens stalls.
- * - Double-buffers next capture segment URLs when within 5s of EOF.
+ * - Ticks ONLY while actively playing (stops RAF/rVFC immediately on pause/detach).
+ * - Uses a buffering watchdog so a stalled peer cannot freeze playback permanently.
+ * - Preloads at most 1 metadata-only standby element to avoid saturating HTTP/1.1's 6-socket pool.
  */
 export class MultiCamSyncController {
   private master: VideoSlotHandle | null = null;
@@ -43,6 +53,7 @@ export class MultiCamSyncController {
   private rafId: number | null = null;
   private rvfcId: number | null = null;
   private waitingSet = new Set<CameraChannel>();
+  private stallTimer: ReturnType<typeof setTimeout> | null = null;
   private shouldBePlaying = false;
   private preloadedKey: number | null = null;
   private standbyVideos: HTMLVideoElement[] = [];
@@ -66,10 +77,10 @@ export class MultiCamSyncController {
         slot.video.removeEventListener('playing', onCanPlay);
       });
     }
-    this.scheduleTick();
+    if (this.shouldBePlaying) this.scheduleTick();
   }
 
-  detach(): void {
+  private cancelTicks(): void {
     if (this.rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.rafId);
     this.rafId = null;
     if (this.rvfcId !== null && this.master) {
@@ -78,6 +89,18 @@ export class MultiCamSyncController {
       cancel?.call(this.master.video, this.rvfcId);
     }
     this.rvfcId = null;
+  }
+
+  private clearStallTimer(): void {
+    if (this.stallTimer !== null) {
+      clearTimeout(this.stallTimer);
+      this.stallTimer = null;
+    }
+  }
+
+  detach(): void {
+    this.cancelTicks();
+    this.clearStallTimer();
     for (const fn of this.cleanupFns) fn();
     this.cleanupFns = [];
     this.waitingSet.clear();
@@ -86,10 +109,7 @@ export class MultiCamSyncController {
   }
 
   clearStandby(): void {
-    for (const v of this.standbyVideos) {
-      v.src = '';
-      v.load?.();
-    }
+    releaseVideoElements(this.standbyVideos);
     this.standbyVideos = [];
     this.preloadedKey = null;
   }
@@ -102,12 +122,18 @@ export class MultiCamSyncController {
 
   async playAll(): Promise<void> {
     this.shouldBePlaying = true;
+    this.waitingSet.clear();
+    this.clearStallTimer();
     const all = this.master ? [this.master, ...this.followers] : [];
     await Promise.allSettled(all.map((s) => s.video.play()));
+    this.scheduleTick();
   }
 
   pauseAll(): void {
     this.shouldBePlaying = false;
+    this.cancelTicks();
+    this.clearStallTimer();
+    this.waitingSet.clear();
     if (this.master) this.master.video.pause();
     for (const f of this.followers) f.video.pause();
   }
@@ -145,13 +171,12 @@ export class MultiCamSyncController {
     this.clearStandby();
     this.preloadedKey = nextKey;
     if (typeof document === 'undefined') return true;
-    for (const url of nextUrls) {
-      const el = document.createElement('video');
-      el.preload = 'auto';
-      el.muted = true;
-      el.src = url;
-      this.standbyVideos.push(el);
-    }
+    // Keep at most 1 metadata-only prefetch so HTTP/1.1's 6-connection pool never starves.
+    const el = document.createElement('video');
+    el.preload = 'metadata';
+    el.muted = true;
+    el.src = nextUrls[0];
+    this.standbyVideos.push(el);
     return true;
   }
 
@@ -159,27 +184,44 @@ export class MultiCamSyncController {
     return this.waitingSet.size > 0;
   }
 
+  get isTicking(): boolean {
+    return this.rafId !== null || this.rvfcId !== null;
+  }
+
   private handleWaiting(ch: CameraChannel): void {
+    if (!this.shouldBePlaying) return;
     this.waitingSet.add(ch);
     if (this.master && !this.master.video.paused) {
       this.master.video.pause();
       for (const f of this.followers) f.video.pause();
     }
+    this.clearStallTimer();
+    this.stallTimer = setTimeout(() => {
+      if (this.waitingSet.size > 0 && this.shouldBePlaying) {
+        this.waitingSet.clear();
+        void this.playAll();
+      }
+    }, 2500);
   }
 
   private handleReady(ch: CameraChannel): void {
     this.waitingSet.delete(ch);
-    if (this.waitingSet.size === 0 && this.shouldBePlaying && this.master?.video.paused) {
-      void this.playAll();
+    if (this.waitingSet.size === 0) {
+      this.clearStallTimer();
+      if (this.shouldBePlaying && this.master?.video.paused) {
+        void this.playAll();
+      }
     }
   }
 
   private scheduleTick(): void {
-    if (!this.master) return;
+    this.cancelTicks();
+    if (!this.master || !this.shouldBePlaying) return;
     const vid = this.master.video as HTMLVideoElement & {
       requestVideoFrameCallback?: (cb: () => void) => number;
     };
     const tick = () => {
+      if (!this.shouldBePlaying) return;
       this.syncOnce();
       this.scheduleTick();
     };

@@ -1,45 +1,50 @@
-import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ButtonModule } from 'primeng/button';
-import { SelectModule } from 'primeng/select';
-import { TagModule } from 'primeng/tag';
 import type { ArchiveDayCardDto, CameraVehicleDto } from '@viofosync/shared';
 import { formatBytes } from '../../core/format';
+import { VsButtonComponent, VsTagComponent, VsTooltipDirective } from '../../shared/ui';
 
 @Component({
   selector: 'vs-archive-day-sidebar',
-  imports: [FormsModule, ButtonModule, SelectModule, TagModule],
+  imports: [FormsModule, VsButtonComponent, VsTagComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="vs-card p-2 flex flex-col gap-2 max-h-[820px] overflow-y-auto h-full">
       @if (vehicles().length > 1) {
-        <p-select
+        <select
           [ngModel]="selectedVehicleId()"
-          (ngModelChange)="vehicleSelected.emit($event)"
-          [options]="vehicleOptions()"
-          optionLabel="label"
-          optionValue="value"
-          placeholder="All vehicles"
-        />
+          (ngModelChange)="onVehicleChange($event)"
+          class="vs-select w-full"
+          vsTooltip="Filter archived days by vehicle profile"
+          aria-label="Vehicle filter"
+        >
+          <option [ngValue]="null">All vehicles</option>
+          @for (v of vehicles(); track v.id) {
+            <option [ngValue]="v.id">{{ v.name }}</option>
+          }
+        </select>
       }
-      <div class="flex items-center gap-1 px-1">
-        <p-button
+      <div class="flex flex-wrap items-center gap-1 px-0.5">
+        <vs-button
           label="Drive"
-          size="small"
+          size="xs"
           [severity]="showDriving() ? 'primary' : 'secondary'"
-          (onClick)="toggleDriving.emit()"
+          tooltip="Show or hide normal driving recordings"
+          (clicked)="toggleDriving.emit()"
         />
-        <p-button
+        <vs-button
           label="Park"
-          size="small"
+          size="xs"
           [severity]="showParking() ? 'primary' : 'secondary'"
-          (onClick)="toggleParking.emit()"
+          tooltip="Show or hide parking mode recordings"
+          (clicked)="toggleParking.emit()"
         />
-        <p-button
+        <vs-button
           label="RO"
-          size="small"
+          size="xs"
           [severity]="showRo() ? 'primary' : 'secondary'"
-          (onClick)="toggleRo.emit()"
+          tooltip="Show or hide locked read-only event recordings"
+          (clicked)="toggleRo.emit()"
         />
       </div>
 
@@ -47,6 +52,7 @@ import { formatBytes } from '../../core/format';
         <button
           type="button"
           (click)="daySelected.emit(d.day)"
+          [vsTooltip]="'Open recordings for ' + d.day + ' (' + d.clip_count + ' clips)'"
           class="text-left rounded-lg p-2.5 flex flex-col gap-1 cursor-pointer border"
           [class]="selectedDay() === d.day ? 'vs-surface-alt border-[var(--vs-accent)]' : 'border-transparent hover:bg-[var(--vs-surface-alt)]'"
         >
@@ -58,10 +64,10 @@ import { formatBytes } from '../../core/format';
             <span>{{ d.clip_count }} clips</span>
             <span>· {{ formatBytes(d.total_bytes) }}</span>
             @if (d.anomaly_count > 0) {
-              <p-tag severity="danger" [value]="d.anomaly_count + ' alerts'" />
+              <vs-tag severity="danger" [value]="d.anomaly_count + ' alerts'" tooltip="Detected hard-braking or impact anomalies" />
             }
             @if (d.ro_count > 0) {
-              <p-tag severity="warn" [value]="d.ro_count + ' RO'" />
+              <vs-tag severity="warn" [value]="d.ro_count + ' RO'" tooltip="Locked read-only event clips" />
             }
           </div>
         </button>
@@ -86,9 +92,9 @@ export class ArchiveDaySidebarComponent {
   readonly toggleParking = output<void>();
   readonly toggleRo = output<void>();
 
-  readonly vehicleOptions = computed(() => [
-    { label: 'All vehicles', value: null },
-    ...this.vehicles().map((v) => ({ label: v.name, value: v.id })),
-  ]);
   readonly formatBytes = formatBytes;
+
+  onVehicleChange(val: number | string | null): void {
+    this.vehicleSelected.emit(val === null || val === '' ? null : Number(val));
+  }
 }

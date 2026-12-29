@@ -21,10 +21,8 @@
     "coverage/**"
   ],
   "ignoreDependencies": [
-    "primeicons",
     "@tailwindcss/postcss",
-    "drizzle-kit",
-    "@lucide/angular"
+    "drizzle-kit"
   ],
   "ignoreBinaries": [
     "fallow"

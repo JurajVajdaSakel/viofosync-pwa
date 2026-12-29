@@ -1,19 +1,69 @@
 import type { ArchiveCaptureGroupDto, ArchiveClipSlotDto, CameraChannel, CollageLayoutId } from '@viofosync/shared';
 import { resolveVideoSrc, type MirrorMap } from './multicam-sync';
 
+export const DEFAULT_CHANNEL_ORDER: readonly CameraChannel[] = ['front', 'rear', 'interior', 'tele'];
+const ORDER_STORAGE_KEY = 'viofosync_collage_order';
+
+export function loadChannelOrder(): CameraChannel[] {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(ORDER_STORAGE_KEY) : null;
+    if (!raw) return [...DEFAULT_CHANNEL_ORDER];
+    const parsed = JSON.parse(raw) as CameraChannel[];
+    const valid = parsed.filter((c) => DEFAULT_CHANNEL_ORDER.includes(c));
+    for (const ch of DEFAULT_CHANNEL_ORDER) {
+      if (!valid.includes(ch)) valid.push(ch);
+    }
+    return valid;
+  } catch {
+    return [...DEFAULT_CHANNEL_ORDER];
+  }
+}
+
+export function saveChannelOrder(order: readonly CameraChannel[]): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(ORDER_STORAGE_KEY, JSON.stringify(order));
+    }
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function promoteChannelToHero(order: readonly CameraChannel[], ch: CameraChannel): CameraChannel[] {
+  const base = order.length > 0 ? [...order] : [...DEFAULT_CHANNEL_ORDER];
+  const rest = base.filter((c) => c !== ch);
+  return [ch, ...rest];
+}
+
+export function swapChannelSlots(
+  order: readonly CameraChannel[],
+  chA: CameraChannel,
+  chB: CameraChannel,
+): CameraChannel[] {
+  const next = [...order];
+  const idxA = next.indexOf(chA);
+  const idxB = next.indexOf(chB);
+  if (idxA === -1 || idxB === -1) return next;
+  [next[idxA], next[idxB]] = [next[idxB], next[idxA]];
+  return next;
+}
+
 export function sortSlotsWithOverride(
   cap: ArchiveCaptureGroupDto | null,
-  override: CameraChannel | null,
+  orderOrOverride: readonly CameraChannel[] | CameraChannel | null,
 ): ArchiveClipSlotDto[] {
   if (!cap) return [];
   const list = Object.values(cap.slots).filter((s): s is ArchiveClipSlotDto => Boolean(s));
-  if (!override) return list;
-  const idx = list.findIndex((s) => s.channel === override);
-  if (idx > 0) {
-    const [picked] = list.splice(idx, 1);
-    list.unshift(picked);
-  }
-  return list;
+  const order: readonly CameraChannel[] = Array.isArray(orderOrOverride)
+    ? orderOrOverride
+    : orderOrOverride
+      ? promoteChannelToHero(DEFAULT_CHANNEL_ORDER, orderOrOverride as CameraChannel)
+      : DEFAULT_CHANNEL_ORDER;
+  const rank = (ch: CameraChannel) => {
+    const idx = order.indexOf(ch);
+    return idx === -1 ? 99 : idx;
+  };
+  return [...list].sort((a, b) => rank(a.channel) - rank(b.channel));
 }
 
 export function nextCaptureUrls(
@@ -21,9 +71,8 @@ export function nextCaptureUrls(
   builtIds: ReadonlySet<number>,
 ): string[] {
   if (!next) return [];
-  return Object.values(next.slots)
-    .filter((s): s is ArchiveClipSlotDto => Boolean(s))
-    .map((s) => resolveVideoSrc(s.id, s.has_proxy || builtIds.has(s.id)));
+  const ordered = sortSlotsWithOverride(next, DEFAULT_CHANNEL_ORDER);
+  return ordered.map((s) => resolveVideoSrc(s.id, s.has_proxy || builtIds.has(s.id)));
 }
 
 export const COLLAGE_GRID_CLASSES: Record<CollageLayoutId, string> = {
@@ -31,18 +80,18 @@ export const COLLAGE_GRID_CLASSES: Record<CollageLayoutId, string> = {
   cinema_asymmetric: 'grid grid-cols-3 gap-1',
   quad_map: 'grid grid-cols-2 gap-1',
   vertical_9_16: 'flex flex-col max-w-sm mx-auto gap-1',
-  dual_pip: 'relative aspect-video',
+  dual_pip: 'relative aspect-video min-h-[280px] w-full',
 };
 
 export function collageCellClass(layout: CollageLayoutId, index: number): string {
-  if (layout === 'hero_split' && index === 0) return 'col-span-2 aspect-[21/9]';
-  if (layout === 'cinema_asymmetric' && index === 0) return 'col-span-2 row-span-2 aspect-video';
+  if (layout === 'hero_split' && index === 0) return 'relative col-span-2 aspect-[21/9]';
+  if (layout === 'cinema_asymmetric' && index === 0) return 'relative col-span-2 row-span-2 aspect-video';
   if (layout === 'dual_pip') {
-    if (index === 0) return 'absolute inset-0';
-    const corner = index === 1 ? 'top-2' : 'bottom-2';
-    return `absolute ${corner} right-2 w-1/4 aspect-video border border-white/40 rounded z-10 cursor-pointer`;
+    if (index === 0) return 'relative w-full h-full min-h-[280px]';
+    const corner = index === 1 ? 'top-3' : 'bottom-3';
+    return `absolute ${corner} right-3 w-[28%] min-w-[140px] max-w-[320px] aspect-video border-2 border-white/75 rounded-lg shadow-2xl z-20 cursor-pointer overflow-hidden bg-black`;
   }
-  return 'aspect-video';
+  return 'relative aspect-video';
 }
 
 export function restoreVideosAfterTierSwitch(
@@ -54,13 +103,29 @@ export function restoreVideosAfterTierSwitch(
     return;
   }
   let remaining = videos.length;
+  let fired = false;
+  const finish = () => {
+    if (fired) return;
+    fired = true;
+    applyRestore();
+  };
   const onMeta = () => {
     remaining -= 1;
-    if (remaining <= 0) applyRestore();
+    if (remaining <= 0) finish();
   };
+  const fallback = setTimeout(finish, 3000);
   for (const v of videos) {
     if (v.readyState >= 1) onMeta();
-    else v.addEventListener('loadedmetadata', onMeta, { once: true });
+    else {
+      v.addEventListener(
+        'loadedmetadata',
+        () => {
+          onMeta();
+          if (remaining <= 0) clearTimeout(fallback);
+        },
+        { once: true },
+      );
+    }
   }
 }
 

@@ -3,8 +3,10 @@ import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
+  HostListener,
   OnDestroy,
   QueryList,
+  ViewChild,
   ViewChildren,
   computed,
   effect,
@@ -30,15 +32,20 @@ import {
   COLLAGE_GRID_CLASSES,
   collageCellClass,
   downloadCollageSnapshot,
+  loadChannelOrder,
   nextCaptureUrls,
+  promoteChannelToHero,
   restoreVideosAfterTierSwitch,
+  saveChannelOrder,
   sortSlotsWithOverride,
+  swapChannelSlots,
 } from './collage-snapshot';
 import { CollageToolbarComponent } from './collage-toolbar.component';
 import { CollageTransportComponent } from './collage-transport.component';
 import {
   MultiCamSyncController,
   loadMirrorPrefs,
+  releaseVideoElements,
   resolveVideoSrc,
   saveMirrorPrefs,
   type MirrorMap,
@@ -49,29 +56,38 @@ import {
   imports: [JourneyMapComponent, CollageCellOverlayComponent, CollageToolbarComponent, CollageTransportComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="vs-card p-3 flex flex-col gap-3">
+    <div
+      #stageContainer
+      class="vs-card p-3 flex flex-col gap-3"
+      [class]="isFullscreen() ? 'fixed inset-0 z-50 rounded-none bg-black overflow-auto justify-between' : ''"
+    >
       <vs-collage-toolbar
         [layout]="layout()"
         [activeTier]="activeTier()"
         [hasProxy]="hasAnyProxy()"
         [loupeOn]="loupeOn()"
+        [fullscreen]="isFullscreen()"
         [primaryClipId]="primaryClipId()"
         [buildingProxy]="buildingProxy()"
         [day]="day()"
         [captureKeyTs]="capture()?.key_ts ?? null"
-        (layoutChange)="layout.set($event)"
+        (layoutChange)="onLayoutChange($event)"
         (tierToggle)="toggleProxyTier()"
         (loupeToggle)="toggleLoupe()"
         (snapshot)="takeSnapshot()"
+        (fullscreenToggle)="toggleFullscreen()"
         (buildProxy)="buildProxy($event)"
       />
 
       @if (capture(); as cap) {
-        <div class="relative rounded-lg overflow-hidden bg-black" [class]="gridClass()">
-          @for (slot of visibleSlots(); track slot.channel; let i = $index) {
+        <div
+          class="relative rounded-lg overflow-hidden bg-black"
+          [class]="soloChannel() ? 'w-full aspect-video' : gridClass()"
+        >
+          @for (slot of renderedSlots(); track slot.channel; let i = $index) {
             <div
-              class="relative overflow-hidden bg-black min-h-[160px]"
-              [class]="cellClass(i)"
+              class="overflow-hidden bg-black"
+              [class]="soloChannel() ? 'relative w-full h-full' : cellClass(i)"
               (pointermove)="onPointerMove($event, slot.channel)"
               (pointerleave)="loupeChannel.set(null)"
               (click)="onCellClick(slot.channel, i)"
@@ -86,26 +102,35 @@ import {
                 class="w-full h-full object-contain"
                 [style.transform]="videoTransform(slot.channel)"
                 [style.filter]="videoFilter()"
+                (play)="onMasterPlaybackEvent(slot.channel, true)"
+                (pause)="onMasterPlaybackEvent(slot.channel, false)"
                 (timeupdate)="onVideoTime($event, slot.channel)"
                 (ended)="slot.channel === masterChannel() ? onMasterEnded() : null"
               ></video>
               <vs-collage-cell-overlay
                 [channel]="slot.channel"
+                [slotIndex]="i"
+                [canSwap]="visibleSlots().length > 1"
+                [solo]="soloChannel() === slot.channel"
                 [mirrored]="!!mirrors()[slot.channel]"
                 [showLoupe]="loupeOn() && loupeChannel() === slot.channel"
                 [loupeX]="loupePos().x"
                 [loupeY]="loupePos().y"
                 (mirrorToggle)="toggleMirror(slot.channel)"
+                (makeHero)="setHero(slot.channel)"
+                (swapNext)="swapWithNext(i)"
+                (soloToggle)="toggleSolo(slot.channel)"
               />
             </div>
           }
 
-          @if (layout() === 'quad_map') {
-            <div class="min-h-[180px] bg-[var(--vs-surface)]">
+          @if (layout() === 'quad_map' && !soloChannel()) {
+            <div class="relative min-h-[180px] bg-[var(--vs-surface)]">
               <vs-journey-map
                 [journeys]="journeys()"
                 [stops]="stops()"
                 [anomalies]="anomalies()"
+                [selectedJourneyIndex]="selectedJourneyIndex()"
                 [currentTs]="absoluteTs()"
                 (seekTimestamp)="seekToAbsoluteTs($event)"
               />
@@ -144,14 +169,19 @@ export class CollagePlayerComponent implements OnDestroy {
   readonly journeys = input<readonly ArchiveJourneyDto[]>([]);
   readonly stops = input<readonly ArchiveStopDto[]>([]);
   readonly anomalies = input<readonly ClipAnomalyDto[]>([]);
+  readonly selectedJourneyIndex = input<number | null>(null);
+  readonly playTrigger = input<number>(0);
 
   readonly timeChanged = output<number>();
   readonly endedNext = output<void>();
 
+  @ViewChild('stageContainer') stageContainer?: ElementRef<HTMLDivElement>;
   @ViewChildren('videoEl') videoEls?: QueryList<ElementRef<HTMLVideoElement>>;
 
   readonly layout = signal<CollageLayoutId>('hero_split');
-  readonly mainOverride = signal<CameraChannel | null>(null);
+  readonly channelOrder = signal<CameraChannel[]>(loadChannelOrder());
+  readonly soloChannel = signal<CameraChannel | null>(null);
+  readonly isFullscreen = signal(false);
   readonly mirrors = signal<MirrorMap>(loadMirrorPrefs());
   readonly playing = signal(false);
   readonly currentTime = signal(0);
@@ -167,15 +197,18 @@ export class CollagePlayerComponent implements OnDestroy {
 
   private lastCaptureKey: number | null = null;
   private lastTier: 'proxy' | 'original' = 'original';
+  private lastPlayTrigger = 0;
+  private pendingAutoPlay = false;
+  private handlesAttached = false;
   private disposeMediaSession: (() => void) | null = null;
 
-  readonly visibleSlots = computed(() => sortSlotsWithOverride(this.capture(), this.mainOverride()));
-
-  readonly masterChannel = computed<CameraChannel>(() => {
-    const slots = this.visibleSlots();
-    return slots.find((s) => s.channel === 'front')?.channel ?? slots[0]?.channel ?? 'front';
+  readonly visibleSlots = computed(() => sortSlotsWithOverride(this.capture(), this.channelOrder()));
+  readonly renderedSlots = computed(() => {
+    const solo = this.soloChannel();
+    const list = this.visibleSlots();
+    return solo ? list.filter((s) => s.channel === solo) : list;
   });
-
+  readonly masterChannel = computed<CameraChannel>(() => this.renderedSlots()[0]?.channel ?? 'front');
   readonly primaryClipId = computed(() => this.capture()?.slots[this.masterChannel()]?.id ?? null);
   readonly duration = computed(() => this.capture()?.duration_s ?? 60);
   readonly hasAnyProxy = computed(() => {
@@ -195,23 +228,16 @@ export class CollagePlayerComponent implements OnDestroy {
     effect(() => {
       const key = this.capture()?.key_ts ?? null;
       const tier = this.activeTier();
+      const trig = this.playTrigger();
+      if (trig > this.lastPlayTrigger) {
+        this.lastPlayTrigger = trig;
+        this.pendingAutoPlay = true;
+        if (key === this.lastCaptureKey && key !== null) {
+          this.startPlaybackWhenReady();
+        }
+      }
       if (key !== this.lastCaptureKey) {
-        this.lastCaptureKey = key;
-        this.lastTier = tier;
-        this.currentTime.set(0);
-        this.playing.set(false);
-        this.sync.clearStandby();
-        this.disposeMediaSession?.();
-        this.disposeMediaSession = bindCaptureMediaSession(key, this.day(), this.primaryClipId(), {
-          onPlay: () => void this.togglePlay(),
-          onPause: () => {
-            this.sync.pauseAll();
-            this.playing.set(false);
-          },
-          onSeekOffset: (d) => this.seekToRelative(Math.max(0, this.currentTime() + d)),
-          onNext: () => this.endedNext.emit(),
-        });
-        setTimeout(() => this.attachHandles(), 0);
+        this.handleCaptureSwitch(key, tier);
         return;
       }
       if (tier !== this.lastTier) {
@@ -221,10 +247,69 @@ export class CollagePlayerComponent implements OnDestroy {
     });
   }
 
+  @HostListener('document:fullscreenchange')
+  onFullscreenChange(): void {
+    this.isFullscreen.set(Boolean(document.fullscreenElement));
+  }
+
+  @HostListener('window:keydown', ['$event'])
+  onKeyDown(ev: KeyboardEvent): void {
+    const tag = (ev.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (ev.key === 'f' || ev.key === 'F') {
+      ev.preventDefault();
+      void this.toggleFullscreen();
+    } else if (ev.key === ' ' && this.capture()) {
+      ev.preventDefault();
+      void this.togglePlay();
+    }
+  }
+
   ngOnDestroy(): void {
     this.disposeMediaSession?.();
     this.sync.detach();
     this.sync.clearStandby();
+    releaseVideoElements(this.getVideos());
+  }
+
+  private getVideos(): HTMLVideoElement[] {
+    return this.videoEls?.toArray().map((r) => r.nativeElement) ?? [];
+  }
+
+  private handleCaptureSwitch(key: number | null, tier: 'proxy' | 'original'): void {
+    const shouldResume = this.pendingAutoPlay;
+    this.pendingAutoPlay = false;
+    this.lastCaptureKey = key;
+    this.lastTier = tier;
+    this.handlesAttached = false;
+    this.currentTime.set(0);
+    if (!shouldResume) this.playing.set(false);
+    this.sync.detach();
+    this.sync.clearStandby();
+    releaseVideoElements(this.getVideos());
+    this.disposeMediaSession?.();
+    this.disposeMediaSession = bindCaptureMediaSession(key, this.day(), this.primaryClipId(), {
+      onPlay: () => void this.togglePlay(),
+      onPause: () => this.pausePlayback(),
+      onSeekOffset: (d) => this.seekToRelative(Math.max(0, this.currentTime() + d)),
+      onNext: () => this.endedNext.emit(),
+    });
+    if (key !== null) {
+      setTimeout(() => {
+        this.attachHandles();
+        if (shouldResume) this.startPlaybackWhenReady();
+      }, 0);
+    }
+  }
+
+  private startPlaybackWhenReady(): void {
+    this.playing.set(true);
+    this.pendingAutoPlay = false;
+    const els = this.getVideos();
+    restoreVideosAfterTierSwitch(els, () => {
+      this.attachHandles();
+      void this.sync.playAll();
+    });
   }
 
   private attachHandles(): void {
@@ -236,6 +321,7 @@ export class CollagePlayerComponent implements OnDestroy {
       })
       .filter((h): h is NonNullable<typeof h> => Boolean(h));
     this.sync.attach(handles, this.masterChannel());
+    this.handlesAttached = handles.length > 0;
   }
 
   private preservePositionAcrossTierSwitch(): void {
@@ -243,12 +329,49 @@ export class CollagePlayerComponent implements OnDestroy {
     const wasPlaying = this.playing();
     setTimeout(() => {
       this.attachHandles();
-      const els = this.videoEls?.toArray().map((r) => r.nativeElement) ?? [];
-      restoreVideosAfterTierSwitch(els, () => {
+      restoreVideosAfterTierSwitch(this.getVideos(), () => {
         this.sync.seekAll(savedTime);
         if (wasPlaying) void this.sync.playAll();
       });
     }, 0);
+  }
+
+  scrollIntoView(): void {
+    this.stageContainer?.nativeElement.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  onLayoutChange(next: CollageLayoutId): void {
+    this.soloChannel.set(null);
+    this.layout.set(next);
+  }
+
+  setHero(ch: CameraChannel): void {
+    const next = promoteChannelToHero(this.channelOrder(), ch);
+    this.channelOrder.set(next);
+    saveChannelOrder(next);
+    this.preservePositionAcrossTierSwitch();
+  }
+
+  swapWithNext(index: number): void {
+    const slots = this.visibleSlots();
+    if (slots.length < 2) return;
+    const nextIdx = (index + 1) % slots.length;
+    const next = swapChannelSlots(this.channelOrder(), slots[index].channel, slots[nextIdx].channel);
+    this.channelOrder.set(next);
+    saveChannelOrder(next);
+    this.preservePositionAcrossTierSwitch();
+  }
+
+  toggleSolo(ch: CameraChannel): void {
+    this.soloChannel.update((cur) => (cur === ch ? null : ch));
+    this.preservePositionAcrossTierSwitch();
+  }
+
+  async toggleFullscreen(): Promise<void> {
+    const el = this.stageContainer?.nativeElement;
+    if (!el) return;
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await el.requestFullscreen?.();
   }
 
   slotSrc(slot: ArchiveClipSlotDto): string {
@@ -280,7 +403,7 @@ export class CollagePlayerComponent implements OnDestroy {
   }
 
   onCellClick(ch: CameraChannel, index: number): void {
-    if (this.layout() === 'dual_pip' && index > 0) this.mainOverride.set(ch);
+    if (index > 0 && !this.soloChannel()) this.setHero(ch);
   }
 
   toggleProxyTier(): void {
@@ -298,14 +421,24 @@ export class CollagePlayerComponent implements OnDestroy {
     this.loupePos.set({ x: ev.clientX - rect.left, y: ev.clientY - rect.top });
   }
 
+  onMasterPlaybackEvent(ch: CameraChannel, isPlaying: boolean): void {
+    if (ch !== this.masterChannel() || this.sync.isBufferingLocked) return;
+    if (!isPlaying && this.pendingAutoPlay) return;
+    this.playing.set(isPlaying);
+  }
+
+  pausePlayback(): void {
+    this.pendingAutoPlay = false;
+    this.sync.pauseAll();
+    this.playing.set(false);
+  }
+
   async togglePlay(): Promise<void> {
-    this.attachHandles();
-    if (this.playing()) {
-      this.sync.pauseAll();
-      this.playing.set(false);
-    } else {
-      await this.sync.playAll();
+    if (!this.handlesAttached) this.attachHandles();
+    if (this.playing()) this.pausePlayback();
+    else {
       this.playing.set(true);
+      await this.sync.playAll();
     }
   }
 
@@ -315,8 +448,7 @@ export class CollagePlayerComponent implements OnDestroy {
   }
 
   stepFrame(dir: -1 | 1): void {
-    this.sync.pauseAll();
-    this.playing.set(false);
+    this.pausePlayback();
     this.seekToRelative(Math.max(0, this.currentTime() + dir * (1 / 30)));
   }
 
@@ -348,13 +480,18 @@ export class CollagePlayerComponent implements OnDestroy {
   }
 
   onMasterEnded(): void {
+    if (this.nextCapture() && this.playing()) {
+      this.pendingAutoPlay = true;
+      this.endedNext.emit();
+      return;
+    }
+    this.pendingAutoPlay = false;
     this.playing.set(false);
     this.endedNext.emit();
   }
 
   takeSnapshot(): void {
-    const els = this.videoEls?.toArray().map((r) => r.nativeElement) ?? [];
-    downloadCollageSnapshot(els, this.mirrors(), this.day(), this.absoluteTs());
+    downloadCollageSnapshot(this.getVideos(), this.mirrors(), this.day(), this.absoluteTs());
   }
 
   async buildProxy(clipId: number): Promise<void> {

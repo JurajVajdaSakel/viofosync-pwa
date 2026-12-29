@@ -2,22 +2,21 @@ import { HttpClient } from '@angular/common/http';
 import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
-import { ButtonModule } from 'primeng/button';
-import { TagModule } from 'primeng/tag';
 import type { PublicShareInfoDto } from '@viofosync/shared';
 import { formatBytes } from '../../core/format';
 import { shareFileOrLink } from '../../core/pwa-media';
+import { VsButtonComponent, VsIconComponent, VsTagComponent, VsTooltipDirective } from '../../shared/ui';
 
 @Component({
   selector: 'vs-public-share',
-  imports: [ButtonModule, TagModule],
+  imports: [VsButtonComponent, VsIconComponent, VsTagComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="min-h-screen flex items-center justify-center p-4">
+    <div class="min-h-screen flex items-center justify-center p-4 bg-[var(--vs-bg)] text-[var(--vs-fg)]">
       <div class="vs-card w-full max-w-3xl p-5 flex flex-col gap-4">
         @if (error()) {
-          <div class="text-center py-8 flex flex-col gap-2">
-            <i class="pi pi-link text-3xl text-[var(--vs-muted)]"></i>
+          <div class="text-center py-8 flex flex-col items-center gap-2">
+            <vs-icon name="link" [size]="32" />
             <h1 class="text-lg font-semibold">Share Link Unavailable</h1>
             <p class="text-sm text-[var(--vs-muted)]">{{ error() }}</p>
           </div>
@@ -35,7 +34,7 @@ import { shareFileOrLink } from '../../core/pwa-media';
                 }
               </div>
             </div>
-            <p-tag severity="info" [value]="'.' + s.ext.toUpperCase()" />
+            <vs-tag severity="info" [value]="'.' + s.ext.toUpperCase()" tooltip="Shared file format" />
           </div>
 
           @if (isPreviewable(s.ext)) {
@@ -49,12 +48,13 @@ import { shareFileOrLink } from '../../core/pwa-media';
           }
 
           <div class="flex flex-wrap justify-end gap-2">
-            <p-button label="Share" icon="pi pi-share-alt" severity="secondary" size="small" (onClick)="nativeShare(s)" />
+            <vs-button label="Share" icon="share" severity="secondary" size="sm" tooltip="Share via system share sheet or copy link" (clicked)="nativeShare(s)" />
             <a
               [href]="fileUrl(false)"
-              class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--vs-accent)] text-white text-xs font-medium"
+              vsTooltip="Download this file directly"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--vs-accent)] text-[var(--vs-accent-fg)] text-xs font-medium"
             >
-              <i class="pi pi-download"></i>
+              <vs-icon name="download" [size]="13" />
               <span>Download</span>
             </a>
           </div>

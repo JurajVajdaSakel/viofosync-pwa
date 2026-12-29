@@ -158,11 +158,21 @@ export class ArchiveController {
   @Get('clip/:id/filmstrip.jpg')
   async filmstripImg(@Param('id') idStr: string, @Res() reply: FastifyReply) {
     const clip = this.requireClip(idStr);
-    const out = await this.derive.ensureFilmstrip(clip.id, clip.path);
-    if (!out) throw new NotFoundException('filmstrip unavailable');
-    reply.header('Content-Type', 'image/jpeg');
-    reply.header('Cache-Control', 'public, max-age=86400');
-    return reply.send(fs.createReadStream(out.image));
+    const out = await this.derive.getFilmstripNonBlocking(clip.id, clip.path);
+    if (out) {
+      reply.header('Content-Type', 'image/jpeg');
+      reply.header('Cache-Control', 'public, max-age=86400');
+      return reply.send(fs.createReadStream(out.image));
+    }
+    const thumb = this.derive.thumbPath(clip.id);
+    if (fs.existsSync(thumb)) {
+      reply.header('Content-Type', 'image/jpeg');
+      reply.header('Cache-Control', 'no-store');
+      return reply.send(fs.createReadStream(thumb));
+    }
+    reply.header('Content-Type', 'image/svg+xml');
+    reply.header('Cache-Control', 'no-store');
+    return reply.send(PLACEHOLDER_SVG);
   }
 
   @Get('clip/:id/waveform')

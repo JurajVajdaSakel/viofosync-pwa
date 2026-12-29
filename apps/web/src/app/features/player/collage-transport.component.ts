@@ -2,9 +2,8 @@ import { HttpClient } from '@angular/common/http';
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, model, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
-import { ButtonModule } from 'primeng/button';
-import { SelectModule } from 'primeng/select';
 import type { ClipAnomalyDto, WaveformPeaksDto } from '@viofosync/shared';
+import { VsButtonComponent, VsTooltipDirective } from '../../shared/ui';
 
 const RATE_OPTIONS = [
   { label: '0.25x', value: 0.25 },
@@ -16,12 +15,13 @@ const RATE_OPTIONS = [
 
 @Component({
   selector: 'vs-collage-transport',
-  imports: [FormsModule, ButtonModule, SelectModule],
+  imports: [FormsModule, VsButtonComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="flex flex-col gap-2">
       <div
         class="relative h-10 rounded-lg vs-surface-alt overflow-hidden flex items-end gap-px px-1 cursor-pointer"
+        vsTooltip="Click anywhere on the audio waveform to seek"
         (click)="seekByBar($event)"
       >
         @for (pk of waveformBars(); track $index) {
@@ -31,33 +31,56 @@ const RATE_OPTIONS = [
           <div
             class="absolute top-0 bottom-0 w-1 bg-red-500"
             [style.left.%]="anomalyPct(a)"
-            [title]="a.kind + ' ' + a.peak_g + 'g'"
+            [vsTooltip]="a.kind + ' ' + a.peak_g + 'g'"
           ></div>
         }
         <div class="absolute top-0 bottom-0 w-0.5 bg-white shadow" [style.left.%]="progressPct()"></div>
       </div>
 
       <div class="flex flex-wrap items-center gap-2 text-xs">
-        <p-button [icon]="playing() ? 'pi pi-pause' : 'pi pi-play'" size="small" (onClick)="togglePlay.emit()" />
-        <p-button icon="pi pi-step-backward" size="small" severity="secondary" (onClick)="stepFrame.emit(-1)" />
-        <p-button icon="pi pi-step-forward" size="small" severity="secondary" (onClick)="stepFrame.emit(1)" />
+        <vs-button
+          [icon]="playing() ? 'pause' : 'play'"
+          size="xs"
+          [tooltip]="playing() ? 'Pause playback (Space)' : 'Play synchronized cameras (Space)'"
+          [ariaLabel]="playing() ? 'Pause' : 'Play'"
+          (clicked)="togglePlay.emit()"
+        />
+        <vs-button
+          icon="step-back"
+          size="xs"
+          severity="secondary"
+          tooltip="Step backward 1 frame"
+          ariaLabel="Step backward"
+          (clicked)="stepFrame.emit(-1)"
+        />
+        <vs-button
+          icon="step-forward"
+          size="xs"
+          severity="secondary"
+          tooltip="Step forward 1 frame"
+          ariaLabel="Step forward"
+          (clicked)="stepFrame.emit(1)"
+        />
         <span class="font-mono text-[var(--vs-muted)]">{{ currentTime().toFixed(1) }}s / {{ duration().toFixed(1) }}s</span>
 
-        <p-select
+        <select
           [ngModel]="rate()"
           (ngModelChange)="rateChange.emit($event)"
-          [options]="rateOptions"
-          optionLabel="label"
-          optionValue="value"
-          class="w-24"
-        />
+          class="vs-select w-20"
+          vsTooltip="Playback speed"
+          aria-label="Playback speed"
+        >
+          @for (opt of rateOptions; track opt.value) {
+            <option [ngValue]="opt.value">{{ opt.label }}</option>
+          }
+        </select>
 
-        <div class="flex items-center gap-2 ml-auto text-[11px] text-[var(--vs-muted)]">
-          <label class="flex items-center gap-1">
+        <div class="flex flex-wrap items-center gap-3 ml-auto text-[11px] text-[var(--vs-muted)]">
+          <label class="flex items-center gap-1.5" vsTooltip="Boost contrast to read license plates in shadows or glare">
             Contrast
             <input type="range" min="1" max="2.4" step="0.1" [(ngModel)]="contrast" class="w-16" />
           </label>
-          <label class="flex items-center gap-1">
+          <label class="flex items-center gap-1.5" vsTooltip="Adjust brightness for night or dark garage clips">
             Bright
             <input type="range" min="0.8" max="2.0" step="0.1" [(ngModel)]="brightness" class="w-16" />
           </label>
@@ -112,7 +135,7 @@ export class CollageTransportComponent {
 
   seekByBar(ev: MouseEvent): void {
     const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
-    const frac = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
+    const frac = Math.min(1, Math.max(0, (ev.clientX - rect.left) / Math.max(1, rect.width)));
     this.seek.emit(frac * this.duration());
   }
 

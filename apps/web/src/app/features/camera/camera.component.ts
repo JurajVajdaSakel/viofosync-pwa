@@ -13,10 +13,6 @@ import {
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 import { Map as MapLibreMap, type GeoJSONSource } from 'maplibre-gl';
-import { ButtonModule } from 'primeng/button';
-import { InputNumberModule } from 'primeng/inputnumber';
-import { MessageModule } from 'primeng/message';
-import { ToggleSwitchModule } from 'primeng/toggleswitch';
 import type {
   CameraCatalogDto,
   CameraGeofenceDto,
@@ -25,6 +21,7 @@ import type {
 } from '@viofosync/shared';
 import { buildMapStyle, circlePolygonGeoJson, type GeoJsonFeatureCollection } from '../../core/map-style';
 import { ThemeService } from '../../core/theme.service';
+import { VsButtonComponent, VsMessageComponent, VsToggleComponent, VsTooltipDirective } from '../../shared/ui';
 import {
   CameraGpsPanelComponent,
   CameraInfoCardsComponent,
@@ -58,10 +55,10 @@ function syncGeofenceMapLayer(map: MapLibreMap, zones: CameraGeofenceDto['zones'
   selector: 'vs-camera',
   imports: [
     FormsModule,
-    ButtonModule,
-    InputNumberModule,
-    MessageModule,
-    ToggleSwitchModule,
+    VsButtonComponent,
+    VsMessageComponent,
+    VsToggleComponent,
+    VsTooltipDirective,
     VehicleProfilesComponent,
     CameraViewfinderComponent,
     CameraInfoCardsComponent,
@@ -71,16 +68,23 @@ function syncGeofenceMapLayer(map: MapLibreMap, zones: CameraGeofenceDto['zones'
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="max-w-6xl mx-auto flex flex-col gap-4">
-      <div class="flex items-center justify-between">
+      <div class="flex items-center justify-between gap-2">
         <div>
           <h1 class="text-xl font-semibold">Camera Control</h1>
           <p class="text-xs text-[var(--vs-muted)]">Live device status, safe settings catalog, GPS SNR, and geofence zones</p>
         </div>
-        <p-button label="Refresh" icon="pi pi-refresh" size="small" [loading]="loading()" (onClick)="loadAll()" />
+        <vs-button
+          label="Refresh"
+          icon="refresh"
+          size="sm"
+          [loading]="loading()"
+          tooltip="Re-query dashcam info, settings, GPS fix, and geofence zones"
+          (clicked)="loadAll()"
+        />
       </div>
 
       @if (error()) {
-        <p-message severity="warn">{{ error() }}</p-message>
+        <vs-message severity="warn">{{ error() }}</vs-message>
       }
 
       <vs-vehicle-profiles (activeChanged)="loadAll()" />
@@ -101,14 +105,32 @@ function syncGeofenceMapLayer(map: MapLibreMap, zones: CameraGeofenceDto['zones'
                 <div class="vs-surface-alt rounded-lg p-2.5 flex flex-col gap-2 text-xs">
                   <div class="flex items-center justify-between">
                     <span class="font-medium">Zone {{ z.zone }}</span>
-                    <p-toggleswitch [ngModel]="z.enabled" (ngModelChange)="toggleZone(z.zone, $event)" />
+                    <vs-toggle
+                      [checked]="z.enabled"
+                      (checkedChange)="toggleZone(z.zone, $event)"
+                      tooltip="Enable or disable this camera geofence zone"
+                      [ariaLabel]="'Toggle zone ' + z.zone"
+                    />
                   </div>
                   <div class="text-[var(--vs-muted)]">
                     {{ z.configured ? z.radius_m + ' m radius' : 'Not captured' }}
                   </div>
                   <div class="flex items-center gap-1">
-                    <p-inputnumber [(ngModel)]="captureRadius" [min]="20" [max]="500" suffix=" m" size="small" fluid />
-                    <p-button label="Set" size="small" (onClick)="captureZone(z.zone)" />
+                    <input
+                      type="number"
+                      [(ngModel)]="captureRadius"
+                      min="20"
+                      max="500"
+                      class="vs-input flex-1"
+                      vsTooltip="Geofence radius in meters (20–500 m)"
+                      aria-label="Zone radius meters"
+                    />
+                    <vs-button
+                      label="Set"
+                      size="xs"
+                      tooltip="Capture the camera's current GPS position as this zone"
+                      (clicked)="captureZone(z.zone)"
+                    />
                   </div>
                 </div>
               }

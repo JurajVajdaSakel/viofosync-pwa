@@ -17,6 +17,7 @@ import type {
   TimelineSegment,
   WaveformPeaksDto,
 } from '@viofosync/shared';
+import { VsTooltipDirective } from '../../shared/ui';
 import { isZoomWheel } from './editor-shortcuts';
 import {
   anomalyPinColor,
@@ -37,7 +38,7 @@ type TimelineDrag =
 
 @Component({
   selector: 'vs-editor-timeline',
-  imports: [EditorTimelineToolbarComponent],
+  imports: [EditorTimelineToolbarComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="flex flex-col h-full gap-2 p-2">
@@ -54,18 +55,17 @@ type TimelineDrag =
         (helpRequested)="helpRequested.emit()"
       />
 
-      <!-- Scrollable Multi-Track Canvas -->
-      <div class="flex-1 overflow-x-auto overflow-y-auto rounded-lg border border-[var(--vs-border)] vs-surface-alt" (wheel)="onWheel($event)">
+      <div class="flex-1 min-h-0 overflow-x-auto overflow-y-auto rounded-lg border border-[var(--vs-border)] vs-surface-alt" (wheel)="onWheel($event)">
         <div
           #trackArea
-          class="vs-gesture-surface relative flex flex-col gap-1.5 p-2 min-h-[190px]"
+          class="vs-gesture-surface relative flex flex-col gap-1.5 p-2 min-h-[160px]"
           [style.width.%]="zoom() * 100"
           (pointermove)="onPointerMove($event)"
           (pointerup)="drag = null"
           (pointercancel)="drag = null"
         >
           <!-- Ruler & Segment Switch Track -->
-          <div class="relative h-8 rounded bg-[var(--vs-surface)] border border-[var(--vs-border)] cursor-pointer" (click)="seekByPointer($event)">
+          <div class="relative h-8 rounded bg-[var(--vs-surface)] border border-[var(--vs-border)] cursor-pointer" vsTooltip="Click ruler to scrub playhead; drag green/red edges to trim" (click)="seekByPointer($event)">
             @for (seg of segments(); track seg.id; let i = $index) {
               <button
                 type="button"
@@ -73,28 +73,27 @@ type TimelineDrag =
                 [class]="selectedSegmentId() === seg.id ? 'bg-[var(--vs-accent)]/35 text-white' : 'bg-[var(--vs-accent)]/15'"
                 [style.left.%]="pct(seg.startTs)"
                 [style.width.%]="Math.max(1, pct(seg.endTs) - pct(seg.startTs))"
+                [vsTooltip]="'Select segment: ' + seg.mainChannel.toUpperCase() + ' (' + seg.layout.replace('_', ' ') + ')'"
                 (click)="$event.stopPropagation(); segmentSelected.emit(seg.id)"
               >
                 <span class="uppercase">{{ seg.mainChannel }}</span>
                 <span class="opacity-70">{{ seg.layout.replace('_', ' ') }}</span>
-                @if (seg.muted) {
-                  <i class="pi pi-volume-off text-[9px]"></i>
-                }
               </button>
               @if (i < segments().length - 1) {
                 <button
                   type="button"
                   aria-label="Move segment boundary"
+                  vsTooltip="Drag to move cut boundary between segments"
                   class="absolute top-0 bottom-0 w-2 -ml-1 bg-amber-400/90 hover:bg-amber-300 cursor-ew-resize z-20"
                   [style.left.%]="pct(seg.endTs)"
                   (pointerdown)="$event.stopPropagation(); startDrag($event, { kind: 'boundary', index: i })"
                 ></button>
               }
             }
-            <!-- Trim In / Out Handles -->
             <button
               type="button"
               aria-label="Trim In handle"
+              vsTooltip="Drag to adjust Trim In start point (I)"
               class="absolute -top-0.5 -bottom-0.5 w-2.5 -ml-1.5 rounded-l bg-emerald-500 cursor-ew-resize z-30"
               [style.left.%]="pct(inTs())"
               (pointerdown)="$event.stopPropagation(); startDrag($event, { kind: 'in' })"
@@ -102,6 +101,7 @@ type TimelineDrag =
             <button
               type="button"
               aria-label="Trim Out handle"
+              vsTooltip="Drag to adjust Trim Out end point (O)"
               class="absolute -top-0.5 -bottom-0.5 w-2.5 -ml-1 rounded-r bg-rose-500 cursor-ew-resize z-30"
               [style.left.%]="pct(outTs())"
               (pointerdown)="$event.stopPropagation(); startDrag($event, { kind: 'out' })"
@@ -111,24 +111,33 @@ type TimelineDrag =
           <!-- Camera Filmstrip Tracks -->
           @for (row of filmstripTracks(); track row.channel) {
             <div class="relative h-9 rounded bg-black/70 overflow-hidden cursor-pointer" (click)="seekByPointer($event)">
-              <span class="sticky left-1 z-10 inline-block px-1 py-0.5 rounded bg-black/70 text-[9px] text-white uppercase">
+              <span class="sticky left-1 z-10 inline-block px-1 py-0.5 rounded bg-black/75 text-[9px] text-white uppercase font-semibold">
                 {{ row.channel }}
               </span>
               @for (tile of row.tiles; track tile.key) {
-                <img
-                  [src]="tile.src"
-                  [alt]="row.channel + ' filmstrip'"
-                  loading="lazy"
-                  class="absolute top-0 bottom-0 h-full object-cover opacity-85 pointer-events-none"
-                  [style.left.%]="tile.leftPct"
-                  [style.width.%]="tile.widthPct"
-                />
+                @if (!failedTiles().has(tile.key)) {
+                  <img
+                    [src]="tile.src"
+                    alt=""
+                    loading="lazy"
+                    class="absolute top-0 bottom-0 h-full object-cover opacity-85 pointer-events-none"
+                    [style.left.%]="tile.leftPct"
+                    [style.width.%]="tile.widthPct"
+                    (error)="markTileFailed(tile.key)"
+                  />
+                } @else {
+                  <div
+                    class="absolute top-0.5 bottom-0.5 rounded bg-slate-700/70 border border-slate-500/40 pointer-events-none"
+                    [style.left.%]="tile.leftPct"
+                    [style.width.%]="tile.widthPct"
+                  ></div>
+                }
               }
             </div>
           }
 
           <!-- Audio Waveform Track -->
-          <div class="relative h-10 rounded bg-[var(--vs-surface)] flex items-end gap-px px-0.5 overflow-hidden cursor-pointer" (click)="seekByPointer($event)">
+          <div class="relative h-9 rounded bg-[var(--vs-surface)] flex items-end gap-px px-0.5 overflow-hidden cursor-pointer" vsTooltip="Audio waveform track (grayed sections are muted)" (click)="seekByPointer($event)">
             @for (bar of waveformBars(); track $index) {
               <div
                 class="flex-1 rounded-t"
@@ -139,7 +148,7 @@ type TimelineDrag =
           </div>
 
           <!-- GPS Speed Curve & Anomaly Pins -->
-          <div class="relative h-10 rounded bg-[var(--vs-surface)] overflow-hidden cursor-pointer" (click)="seekByPointer($event)">
+          <div class="relative h-9 rounded bg-[var(--vs-surface)] overflow-hidden cursor-pointer" vsTooltip="GPS speed curve & braking anomaly pins (click to jump)" (click)="seekByPointer($event)">
             @if (speedPointsSvg()) {
               <svg viewBox="0 0 1000 40" preserveAspectRatio="none" class="w-full h-full pointer-events-none">
                 <polyline [attr.points]="speedPointsSvg()" fill="none" stroke="#22c55e" stroke-width="2" />
@@ -151,7 +160,7 @@ type TimelineDrag =
                 class="absolute top-1 bottom-1 w-1.5 -ml-0.5 rounded-full cursor-pointer"
                 [class]="pinColor(a)"
                 [style.left.%]="pct(a.ts)"
-                [title]="a.kind + ' ' + a.peak_g + 'g'"
+                [vsTooltip]="a.kind + ' ' + a.peak_g + 'g'"
                 (click)="$event.stopPropagation(); seekRequested.emit(a.ts)"
               ></button>
             }
@@ -194,6 +203,7 @@ export class EditorTimelineComponent {
   readonly boundaryMoved = output<{ index: number; ts: number }>();
 
   private readonly waveSamples = signal<Array<{ ts: number; peak: number }>>([]);
+  readonly failedTiles = signal<ReadonlySet<string>>(new Set());
   private lastWaveKey = '';
   readonly Math = Math;
   drag: TimelineDrag | null = null;
@@ -216,9 +226,14 @@ export class EditorTimelineComponent {
       const key = `${start}:${end}:${targets.map((t) => t.clipId).join(',')}`;
       if (key === this.lastWaveKey) return;
       this.lastWaveKey = key;
+      this.failedTiles.set(new Set());
       if (targets.length > 0) void this.loadWaveforms(targets, key);
       else this.waveSamples.set([]);
     });
+  }
+
+  markTileFailed(key: string): void {
+    this.failedTiles.update((prev) => new Set([...prev, key]));
   }
 
   pct(ts: number): number {

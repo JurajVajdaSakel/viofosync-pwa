@@ -1,5 +1,5 @@
 import { HttpClient } from '@angular/common/http';
-import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnInit, ViewChild, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import type {
   ArchiveCaptureGroupDto,
@@ -52,8 +52,7 @@ import { JourneyMapComponent } from './journey-map.component';
           />
         </div>
 
-        <!-- Main Player + Map + Journeys + Captures -->
-        <div class="lg:col-span-9 flex flex-col gap-4">
+        <div class="lg:col-span-9 flex flex-col gap-4 min-w-0">
           <vs-collage-player
             [day]="selectedDay()"
             [capture]="activeCapture()"
@@ -61,6 +60,8 @@ import { JourneyMapComponent } from './journey-map.component';
             [journeys]="dayDetail()?.journeys ?? []"
             [stops]="dayDetail()?.stops ?? []"
             [anomalies]="allDayAnomalies()"
+            [selectedJourneyIndex]="selectedJourneyIndex()"
+            [playTrigger]="playTrigger()"
             (timeChanged)="currentTs.set($event)"
             (endedNext)="advanceCapture()"
           />
@@ -71,6 +72,7 @@ import { JourneyMapComponent } from './journey-map.component';
                 [journeys]="dayDetail()?.journeys ?? []"
                 [stops]="dayDetail()?.stops ?? []"
                 [anomalies]="allDayAnomalies()"
+                [selectedJourneyIndex]="selectedJourneyIndex()"
                 [currentTs]="currentTs()"
                 (seekTimestamp)="seekByTimestamp($event)"
               />
@@ -79,6 +81,8 @@ import { JourneyMapComponent } from './journey-map.component';
             <div class="md:col-span-5">
               <vs-archive-journeys-panel
                 [journeys]="dayDetail()?.journeys ?? []"
+                [selectedIndex]="selectedJourneyIndex()"
+                (journeySelected)="selectedJourneyIndex.set($event)"
                 (journeyPlayed)="playJourney($event)"
                 (labelsUpdated)="updateJourneyLabels($event)"
               />
@@ -97,12 +101,15 @@ import { JourneyMapComponent } from './journey-map.component';
 })
 export class ArchiveComponent implements OnInit {
   private readonly http = inject(HttpClient);
+  @ViewChild(CollagePlayerComponent) private player?: CollagePlayerComponent;
 
   readonly days = signal<ArchiveDayCardDto[]>([]);
   readonly selectedDay = signal<string | null>(null);
   readonly dayDetail = signal<ArchiveDayDetailDto | null>(null);
   readonly activeKeyTs = signal<number | null>(null);
   readonly currentTs = signal<number | null>(null);
+  readonly selectedJourneyIndex = signal<number | null>(null);
+  readonly playTrigger = signal(0);
   readonly showDriving = signal(true);
   readonly showParking = signal(true);
   readonly showRo = signal(true);
@@ -171,6 +178,7 @@ export class ArchiveComponent implements OnInit {
 
   async selectDay(day: string): Promise<void> {
     this.selectedDay.set(day);
+    this.selectedJourneyIndex.set(null);
     const detail = await firstValueFrom(
       this.http.get<ArchiveDayDetailDto>(`/api/archive/day/${encodeURIComponent(day)}`, {
         params: this.archiveFilterParams(),
@@ -188,7 +196,19 @@ export class ArchiveComponent implements OnInit {
   }
 
   playJourney(j: ArchiveJourneyDto): void {
-    if (j.capture_keys.length > 0) this.activeKeyTs.set(j.capture_keys[0]);
+    this.selectedJourneyIndex.set(j.index);
+    const caps = this.captures();
+    const targetKey =
+      j.capture_keys[0] ??
+      caps.find((c) => c.key_ts + c.duration_s >= j.start_ts)?.key_ts ??
+      caps[0]?.key_ts ??
+      null;
+    if (targetKey !== null) {
+      this.activeKeyTs.set(targetKey);
+      this.currentTs.set(targetKey);
+      this.playTrigger.update((n) => n + 1);
+      this.player?.scrollIntoView();
+    }
   }
 
   seekByTimestamp(ts: number): void {

@@ -2,14 +2,12 @@ import { HttpClient } from '@angular/common/http';
 import { ChangeDetectionStrategy, Component, OnInit, inject, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
-import { ButtonModule } from 'primeng/button';
-import { InputTextModule } from 'primeng/inputtext';
-import { TagModule } from 'primeng/tag';
 import type { CameraVehicleDto } from '@viofosync/shared';
+import { VsButtonComponent, VsTagComponent, VsTooltipDirective } from '../../shared/ui';
 
 @Component({
   selector: 'vs-vehicle-profiles',
-  imports: [FormsModule, ButtonModule, InputTextModule, TagModule],
+  imports: [FormsModule, VsButtonComponent, VsTagComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="vs-card p-4 flex flex-col gap-3">
@@ -18,12 +16,13 @@ import type { CameraVehicleDto } from '@viofosync/shared';
           <h2 class="text-sm font-semibold">Vehicles &amp; Camera Profiles</h2>
           <p class="text-[11px] text-[var(--vs-muted)]">Switch active dashcam target or manage multiple vehicles</p>
         </div>
-        <p-button
+        <vs-button
           [label]="formOpen() ? 'Cancel' : 'Add Vehicle'"
-          [icon]="formOpen() ? 'pi pi-times' : 'pi pi-plus'"
-          size="small"
+          [icon]="formOpen() ? 'close' : 'plus'"
+          size="sm"
           severity="secondary"
-          (onClick)="toggleForm()"
+          tooltip="Add another vehicle/camera profile"
+          (clicked)="toggleForm()"
         />
       </div>
 
@@ -39,10 +38,10 @@ import type { CameraVehicleDto } from '@viofosync/shared';
               <span class="font-mono text-[10px] text-[var(--vs-muted)]">{{ v.plate }}</span>
             }
             @if (v.is_default) {
-              <p-tag severity="success" value="Active" />
+              <vs-tag severity="success" value="Active" tooltip="Currently active sync & control target" />
             } @else {
-              <p-button label="Activate" size="small" (onClick)="activate(v.id)" />
-              <p-button icon="pi pi-trash" size="small" severity="danger" ariaLabel="Delete vehicle" (onClick)="remove(v.id)" />
+              <vs-button label="Activate" size="xs" tooltip="Switch active dashcam sync to this vehicle" (clicked)="activate(v.id)" />
+              <vs-button icon="trash" size="xs" severity="danger" tooltip="Delete this vehicle profile" ariaLabel="Delete vehicle" (clicked)="remove(v.id)" />
             }
           </div>
         }
@@ -50,12 +49,12 @@ import type { CameraVehicleDto } from '@viofosync/shared';
 
       @if (formOpen()) {
         <div class="grid sm:grid-cols-4 gap-2 pt-2 border-t border-[var(--vs-border)] text-xs">
-          <input pInputText [(ngModel)]="draftName" placeholder="Vehicle name (e.g. Civic)" />
-          <input pInputText [(ngModel)]="draftPlate" placeholder="Plate (optional)" />
-          <input pInputText [(ngModel)]="draftAddress" placeholder="Camera IP (e.g. 192.168.1.254)" />
+          <input type="text" [(ngModel)]="draftName" placeholder="Vehicle name (e.g. Civic)" class="vs-input" />
+          <input type="text" [(ngModel)]="draftPlate" placeholder="Plate (optional)" class="vs-input" />
+          <input type="text" [(ngModel)]="draftAddress" placeholder="Camera IP (e.g. 192.168.1.254)" class="vs-input" />
           <div class="flex items-center gap-2">
-            <input type="color" [(ngModel)]="draftColor" aria-label="Vehicle badge color" class="h-8 w-10 rounded cursor-pointer" />
-            <p-button label="Save" size="small" class="flex-1" (onClick)="create()" />
+            <input type="color" [(ngModel)]="draftColor" aria-label="Vehicle badge color" vsTooltip="Badge color for this vehicle" class="h-8 w-10 rounded cursor-pointer border border-[var(--vs-border)] bg-transparent" />
+            <vs-button label="Save" size="sm" class="flex-1" [fluid]="true" tooltip="Create vehicle profile" (clicked)="create()" />
           </div>
         </div>
       }

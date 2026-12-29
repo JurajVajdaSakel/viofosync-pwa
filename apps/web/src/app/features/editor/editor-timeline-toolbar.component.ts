@@ -1,26 +1,32 @@
 import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
-import { ButtonModule } from 'primeng/button';
+import { VsButtonComponent } from '../../shared/ui';
 
 @Component({
   selector: 'vs-editor-timeline-toolbar',
-  imports: [ButtonModule],
+  imports: [VsButtonComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-      <div class="flex items-center gap-1.5">
-        <p-button [icon]="playing() ? 'pi pi-pause' : 'pi pi-play'" size="small" (onClick)="togglePlay.emit()" />
-        <p-button icon="pi pi-step-backward" size="small" severity="secondary" (onClick)="stepFrame.emit(-1)" />
-        <p-button icon="pi pi-step-forward" size="small" severity="secondary" (onClick)="stepFrame.emit(1)" />
-        <p-button label="Split (S)" icon="pi pi-scissors" size="small" severity="secondary" (onClick)="splitRequested.emit()" />
+    <div class="flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <vs-button
+          [icon]="playing() ? 'pause' : 'play'"
+          size="xs"
+          [tooltip]="playing() ? 'Pause preview (Space)' : 'Play preview (Space)'"
+          [ariaLabel]="playing() ? 'Pause' : 'Play'"
+          (clicked)="togglePlay.emit()"
+        />
+        <vs-button icon="step-back" size="xs" severity="secondary" tooltip="Step backward 1 frame" ariaLabel="Step back" (clicked)="stepFrame.emit(-1)" />
+        <vs-button icon="step-forward" size="xs" severity="secondary" tooltip="Step forward 1 frame" ariaLabel="Step forward" (clicked)="stepFrame.emit(1)" />
+        <vs-button label="Split (S)" icon="scissors" size="xs" severity="secondary" tooltip="Split active segment at playhead (S)" (clicked)="splitRequested.emit()" />
         <span class="font-mono text-[var(--vs-muted)] ml-1">
           {{ formatTime(playheadTs()) }} · In {{ formatTime(inTs()) }} → Out {{ formatTime(outTs()) }}
         </span>
       </div>
       <div class="flex items-center gap-1.5">
-        <p-button icon="pi pi-search-minus" size="small" severity="secondary" (onClick)="zoomDelta.emit(-1)" />
-        <span class="font-mono w-9 text-center">{{ zoom() }}x</span>
-        <p-button icon="pi pi-search-plus" size="small" severity="secondary" (onClick)="zoomDelta.emit(1)" />
-        <p-button icon="pi pi-question-circle" size="small" severity="secondary" ariaLabel="Shortcuts" (onClick)="helpRequested.emit()" />
+        <vs-button icon="zoom-out" size="xs" severity="secondary" tooltip="Zoom out timeline" ariaLabel="Zoom out" (clicked)="zoomDelta.emit(-1)" />
+        <span class="font-mono w-8 text-center">{{ zoom() }}x</span>
+        <vs-button icon="zoom-in" size="xs" severity="secondary" tooltip="Zoom in timeline (Ctrl/Alt + wheel)" ariaLabel="Zoom in" (clicked)="zoomDelta.emit(1)" />
+        <vs-button icon="help" size="xs" severity="secondary" tooltip="Show keyboard shortcuts (?)" ariaLabel="Shortcuts" (clicked)="helpRequested.emit()" />
       </div>
     </div>
   `,

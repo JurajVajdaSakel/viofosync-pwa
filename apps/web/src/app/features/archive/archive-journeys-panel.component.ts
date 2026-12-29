@@ -1,23 +1,45 @@
 import { HttpClient } from '@angular/common/http';
 import { ChangeDetectionStrategy, Component, effect, inject, input, output } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
-import { ButtonModule } from 'primeng/button';
 import type { ArchiveJourneyDto } from '@viofosync/shared';
+import { VsButtonComponent, VsTooltipDirective } from '../../shared/ui';
 
 @Component({
   selector: 'vs-archive-journeys-panel',
-  imports: [ButtonModule],
+  imports: [VsButtonComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="vs-card p-3 flex flex-col gap-2 max-h-72 overflow-y-auto h-full">
-      <div class="text-xs font-semibold text-[var(--vs-muted)] uppercase">Journeys</div>
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-semibold text-[var(--vs-muted)] uppercase">Journeys</span>
+        @if (selectedIndex() !== null) {
+          <vs-button
+            label="Show All"
+            size="xs"
+            severity="secondary"
+            tooltip="Fit the map back to all journeys for this day"
+            (clicked)="journeySelected.emit(null)"
+          />
+        }
+      </div>
       @for (j of journeys(); track j.index) {
-        <div class="vs-surface-alt rounded-lg p-2.5 flex flex-col gap-1 text-xs">
+        <div
+          class="vs-surface-alt rounded-lg p-2.5 flex flex-col gap-1 text-xs border cursor-pointer"
+          [class]="selectedIndex() === j.index ? 'border-[var(--vs-accent)]' : 'border-transparent hover:border-[var(--vs-border)]'"
+          vsTooltip="Click to fit this entire route on the map"
+          (click)="journeySelected.emit(j.index)"
+        >
           <div class="flex items-center justify-between gap-2">
             <span class="font-medium truncate">
               {{ j.start_label || 'Start' }} &rarr; {{ j.end_label || 'End' }}
             </span>
-            <p-button label="Play" size="small" (onClick)="journeyPlayed.emit(j)" />
+            <vs-button
+              label="Play"
+              icon="play"
+              size="xs"
+              tooltip="Focus this route on the map and start playback from its first clip"
+              (clicked)="$event.stopPropagation(); journeyPlayed.emit(j)"
+            />
           </div>
           <div class="text-[11px] text-[var(--vs-muted)] flex flex-wrap gap-2">
             <span>{{ (j.distance_m / 1000).toFixed(1) }} km</span>
@@ -36,6 +58,8 @@ import type { ArchiveJourneyDto } from '@viofosync/shared';
 export class ArchiveJourneysPanelComponent {
   private readonly http = inject(HttpClient);
   readonly journeys = input<readonly ArchiveJourneyDto[]>([]);
+  readonly selectedIndex = input<number | null>(null);
+  readonly journeySelected = output<number | null>();
   readonly journeyPlayed = output<ArchiveJourneyDto>();
   readonly labelsUpdated = output<ArchiveJourneyDto[]>();
   readonly Math = Math;
@@ -55,10 +79,7 @@ export class ArchiveJourneysPanelComponent {
     );
   }
 
-  private async tryGeocodeEndpoint(
-    j: ArchiveJourneyDto,
-    which: 'start' | 'end',
-  ): Promise<boolean> {
+  private async tryGeocodeEndpoint(j: ArchiveJourneyDto, which: 'start' | 'end'): Promise<boolean> {
     const labelKey = which === 'start' ? 'start_label' : 'end_label';
     const kindKey = which === 'start' ? 'start_place_kind' : 'end_place_kind';
     if (j[labelKey] || j[kindKey] !== null) return false;

@@ -2,33 +2,33 @@ import { HttpClient } from '@angular/common/http';
 import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
-import { ButtonModule } from 'primeng/button';
-import { TagModule } from 'primeng/tag';
 import type { CameraVehicleDto } from '@viofosync/shared';
 import { AuthStore } from '../core/auth.store';
+import { formatBytes } from '../core/format';
 import { ThemeService } from '../core/theme.service';
 import { WsProgressService } from '../core/ws-progress.service';
-import { formatBytes } from '../core/format';
+import { VsButtonComponent, VsIconComponent, VsTagComponent, VsTooltipDirective, type VsIconName } from '../shared/ui';
 
 interface NavItem {
   label: string;
   path: string;
-  icon: string;
+  icon: VsIconName;
+  tip: string;
 }
 
 @Component({
   selector: 'vs-shell',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, ButtonModule, TagModule],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, VsButtonComponent, VsIconComponent, VsTagComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="flex h-dvh w-full overflow-hidden bg-[var(--vs-bg)] text-[var(--vs-fg)]">
       <!-- Desktop navigation rail -->
-      <aside class="hidden md:flex w-56 shrink-0 flex-col border-r border-[var(--vs-border)] bg-[var(--vs-surface)]">
-        <div class="flex items-center gap-2.5 px-4 py-4 border-b border-[var(--vs-border)]">
+      <aside class="hidden md:flex w-52 shrink-0 flex-col border-r border-[var(--vs-border)] bg-[var(--vs-surface)]">
+        <div class="flex items-center gap-2.5 px-4 py-3.5 border-b border-[var(--vs-border)]">
           <img src="icons/icon.svg" alt="ViofoSync" class="h-7 w-7" />
           <div class="min-w-0">
-            <div class="font-semibold tracking-tight leading-none">ViofoSync</div>
-            <div class="text-xs text-[var(--vs-muted)] truncate mt-0.5">{{ instanceLabel() }}</div>
+            <div class="font-semibold tracking-tight leading-none text-sm">ViofoSync</div>
+            <div class="text-[11px] text-[var(--vs-muted)] truncate mt-0.5">{{ instanceLabel() }}</div>
           </div>
         </div>
 
@@ -37,9 +37,10 @@ interface NavItem {
             <a
               [routerLink]="item.path"
               routerLinkActive="bg-[var(--vs-surface-alt)] text-[var(--vs-accent)] font-medium"
-              class="flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-[var(--vs-fg)] hover:bg-[var(--vs-surface-alt)] transition-colors"
+              [vsTooltip]="item.tip"
+              class="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-[var(--vs-fg)] hover:bg-[var(--vs-surface-alt)] transition-colors"
             >
-              <i [class]="item.icon + ' text-base'"></i>
+              <vs-icon [name]="item.icon" [size]="16" />
               <span>{{ item.label }}</span>
             </a>
           }
@@ -47,7 +48,7 @@ interface NavItem {
 
         <div class="p-3 border-t border-[var(--vs-border)] text-xs text-[var(--vs-muted)] flex flex-col gap-2">
           @if (vehicles().length > 0) {
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-2" vsTooltip="Active vehicle camera profile">
               <span class="h-2.5 w-2.5 rounded-full shrink-0" [style.background]="vehicles()[0].color"></span>
               <span class="truncate font-medium text-[var(--vs-fg)]">{{ vehicles()[0].name }}</span>
             </div>
@@ -57,18 +58,20 @@ interface NavItem {
               type="button"
               (click)="theme.cycle()"
               class="flex items-center gap-1.5 rounded-md px-2 py-1 hover:bg-[var(--vs-surface-alt)] text-[var(--vs-fg)] cursor-pointer"
+              [vsTooltip]="'Switch color theme (current: ' + theme.mode() + ')'"
               [attr.aria-label]="'Theme: ' + theme.mode()"
             >
-              <i [class]="themeIcon()"></i>
+              <vs-icon [name]="themeIcon()" [size]="14" />
               <span class="capitalize">{{ theme.mode() }}</span>
             </button>
             <button
               type="button"
               (click)="logout()"
               class="flex items-center gap-1 rounded-md px-2 py-1 hover:bg-[var(--vs-surface-alt)] text-[var(--vs-fg)] cursor-pointer"
+              vsTooltip="Sign out of ViofoSync"
               aria-label="Sign out"
             >
-              <i class="pi pi-sign-out"></i>
+              <vs-icon name="sign-out" [size]="14" />
             </button>
           </div>
         </div>
@@ -76,42 +79,44 @@ interface NavItem {
 
       <!-- Main column -->
       <div class="flex min-w-0 flex-1 flex-col">
-        <header class="flex items-center justify-between gap-3 border-b border-[var(--vs-border)] bg-[var(--vs-surface)] px-4 py-2.5">
+        <header class="flex items-center justify-between gap-3 border-b border-[var(--vs-border)] bg-[var(--vs-surface)] px-4 py-2 shrink-0">
           <div class="flex items-center gap-2 min-w-0">
             <img src="icons/icon.svg" alt="ViofoSync" class="h-6 w-6 md:hidden" />
-            <p-tag [severity]="statusSeverity()" [value]="statusLabel()" />
+            <vs-tag [severity]="statusSeverity()" [value]="statusLabel()" tooltip="Dashcam connection & sync worker status" />
             @if (ws.syncStatus().pending_count > 0) {
-              <span class="text-xs text-[var(--vs-muted)] hidden sm:inline">
+              <span class="text-xs text-[var(--vs-muted)] hidden sm:inline whitespace-nowrap">
                 {{ ws.syncStatus().pending_count }} pending ({{ pendingSize() }})
               </span>
             }
             @if (ws.syncError(); as err) {
-              <span class="text-xs text-[var(--vs-danger)] truncate max-w-xs" [title]="err.message">
+              <span class="text-xs text-[var(--vs-danger)] truncate max-w-xs" [vsTooltip]="err.message">
                 {{ err.message }}
               </span>
             }
           </div>
 
           <div class="flex items-center gap-2 shrink-0">
-            <p-button
+            <vs-button
               label="Sync Now"
-              icon="pi pi-sync"
-              size="small"
+              icon="sync"
+              size="sm"
               [loading]="ws.syncStatus().running"
-              (onClick)="triggerSync()"
+              tooltip="Start an immediate dashcam scan and download cycle"
+              (clicked)="triggerSync()"
             />
             <button
               type="button"
               class="md:hidden rounded-lg p-2 hover:bg-[var(--vs-surface-alt)] cursor-pointer"
               (click)="theme.cycle()"
+              vsTooltip="Cycle color theme"
               aria-label="Cycle theme"
             >
-              <i [class]="themeIcon()"></i>
+              <vs-icon [name]="themeIcon()" [size]="15" />
             </button>
           </div>
         </header>
 
-        <main class="flex-1 overflow-y-auto p-4 pb-20 md:pb-4">
+        <main class="flex-1 min-h-0 overflow-y-auto p-3 md:p-4 pb-20 md:pb-4">
           <router-outlet />
         </main>
       </div>
@@ -125,9 +130,10 @@ interface NavItem {
           <a
             [routerLink]="item.path"
             routerLinkActive="text-[var(--vs-accent)]"
+            [vsTooltip]="item.tip"
             class="flex flex-col items-center gap-0.5 px-2 py-1 text-[11px] text-[var(--vs-muted)]"
           >
-            <i [class]="item.icon + ' text-base'"></i>
+            <vs-icon [name]="item.icon" [size]="16" />
             <span>{{ item.label }}</span>
           </a>
         }
@@ -145,21 +151,21 @@ export class ShellComponent implements OnInit, OnDestroy {
   readonly vehicles = signal<CameraVehicleDto[]>([]);
 
   readonly navItems: readonly NavItem[] = [
-    { label: 'Archive', path: '/archive', icon: 'pi pi-video' },
-    { label: 'Editor', path: '/editor', icon: 'pi pi-sliders-h' },
-    { label: 'Exports', path: '/exports', icon: 'pi pi-download' },
-    { label: 'Queue', path: '/queue', icon: 'pi pi-list' },
-    { label: 'Camera', path: '/camera', icon: 'pi pi-camera' },
-    { label: 'Logs', path: '/logs', icon: 'pi pi-file-edit' },
-    { label: 'Settings', path: '/settings', icon: 'pi pi-cog' },
+    { label: 'Archive', path: '/archive', icon: 'video', tip: 'Browse archived days, journeys, maps, and 3-channel playback' },
+    { label: 'Editor', path: '/editor', icon: 'sliders', tip: 'Open Studio NLE multi-track timeline editor & compositor' },
+    { label: 'Exports', path: '/exports', icon: 'download', tip: 'Monitor exports, download clips, and manage share links' },
+    { label: 'Queue', path: '/queue', icon: 'list', tip: 'Inspect dashcam download queue and import footage manually' },
+    { label: 'Camera', path: '/camera', icon: 'camera', tip: 'Manage vehicle profiles, viewfinder, GPS, and camera settings' },
+    { label: 'Logs', path: '/logs', icon: 'file-edit', tip: 'View live backend and sync logs' },
+    { label: 'Settings', path: '/settings', icon: 'cog', tip: 'Configure connections, locations, storage, MQTT, and security' },
   ];
 
   readonly mobileNavItems: readonly NavItem[] = [
-    { label: 'Archive', path: '/archive', icon: 'pi pi-video' },
-    { label: 'Queue', path: '/queue', icon: 'pi pi-list' },
-    { label: 'Camera', path: '/camera', icon: 'pi pi-camera' },
-    { label: 'Logs', path: '/logs', icon: 'pi pi-file-edit' },
-    { label: 'Settings', path: '/settings', icon: 'pi pi-cog' },
+    { label: 'Archive', path: '/archive', icon: 'video', tip: 'Archive' },
+    { label: 'Queue', path: '/queue', icon: 'list', tip: 'Queue' },
+    { label: 'Camera', path: '/camera', icon: 'camera', tip: 'Camera' },
+    { label: 'Logs', path: '/logs', icon: 'file-edit', tip: 'Logs' },
+    { label: 'Settings', path: '/settings', icon: 'cog', tip: 'Settings' },
   ];
 
   readonly instanceLabel = computed(() => {
@@ -169,9 +175,9 @@ export class ShellComponent implements OnInit, OnDestroy {
 
   readonly pendingSize = computed(() => formatBytes(this.ws.syncStatus().pending_bytes));
 
-  readonly themeIcon = computed(() => {
+  readonly themeIcon = computed<VsIconName>(() => {
     const m = this.theme.mode();
-    return m === 'dark' ? 'pi pi-moon' : m === 'light' ? 'pi pi-sun' : 'pi pi-desktop';
+    return m === 'dark' ? 'moon' : m === 'light' ? 'sun' : 'desktop';
   });
 
   readonly statusLabel = computed(() => {

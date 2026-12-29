@@ -2,8 +2,7 @@ import { HttpClient } from '@angular/common/http';
 import { ChangeDetectionStrategy, Component, OnInit, inject, model, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
-import { ButtonModule } from 'primeng/button';
-import { InputTextModule } from 'primeng/inputtext';
+import { VsButtonComponent, VsTooltipDirective } from '../../shared/ui';
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -17,28 +16,38 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
 
 @Component({
   selector: 'vs-settings-alerts',
-  imports: [FormsModule, ButtonModule, InputTextModule],
+  imports: [FormsModule, VsButtonComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="border-t border-[var(--vs-border)] pt-3 mt-1 flex flex-col gap-2">
       <h3 class="text-sm font-semibold">Webhooks &amp; Web Push Alerts</h3>
       <input
-        pInputText
+        type="url"
         [ngModel]="webhookUrl()"
         (ngModelChange)="webhookUrl.set($event)"
         placeholder="Discord / Pushover / ntfy webhook URL"
+        vsTooltip="Outgoing webhook URL notified on RO clips, braking anomalies, exports, and low disk"
+        class="vs-input w-full"
       />
       <div class="flex flex-wrap items-center gap-2">
         @if (pushSupported()) {
-          <p-button
+          <vs-button
             [label]="pushActive() ? 'Disable Push' : 'Enable Browser Push'"
-            [icon]="pushActive() ? 'pi pi-bell-slash' : 'pi pi-bell'"
-            size="small"
+            [icon]="pushActive() ? 'bell-off' : 'bell'"
+            size="sm"
             [severity]="pushActive() ? 'warn' : 'secondary'"
-            (onClick)="togglePush()"
+            tooltip="Subscribe or unsubscribe this browser for native Web Push alerts"
+            (clicked)="togglePush()"
           />
         }
-        <p-button label="Test Alert" icon="pi pi-send" size="small" severity="secondary" (onClick)="testNotify()" />
+        <vs-button
+          label="Test Alert"
+          icon="send"
+          size="sm"
+          severity="secondary"
+          tooltip="Send a test alert to your webhook and subscribed browsers"
+          (clicked)="testNotify()"
+        />
         @if (notifyMsg()) {
           <span class="text-xs text-[var(--vs-muted)]">{{ notifyMsg() }}</span>
         }

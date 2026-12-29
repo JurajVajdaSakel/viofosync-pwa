@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ArchiveCaptureGroupDto, ArchiveJourneyDto } from '@viofosync/shared';
 import { resolveEditorShortcut } from './editor-shortcuts';
 import { createDefaultBlurBox, interpolateTelemetryAt, resolveCaptureAtTimestamp } from './editor-telemetry';
+import { buildFilmstripTracks } from './editor-timeline-helpers';
 
 describe('resolveEditorShortcut', () => {
   it('maps editor keys and handles Shift+Arrow', () => {
@@ -98,5 +99,36 @@ describe('editor telemetry & capture lookup', () => {
     expect(box.startTs).toBe(1059);
     expect(box.endTs).toBe(1060);
     expect(box.endTs).toBeGreaterThan(box.startTs);
+  });
+
+  it('filters filmstrip tracks to captures overlapping [rangeStart, rangeEnd] and caps tiles', () => {
+    const manyCaptures: ArchiveCaptureGroupDto[] = Array.from({ length: 10 }, (_, i) => {
+      const ts = 1000 + i * 60;
+      return {
+        key_ts: ts,
+        kind: 'normal',
+        duration_s: 60,
+        channels: ['front'],
+        anomalies: [],
+        slots: {
+          front: {
+            id: i + 1,
+            channel: 'front',
+            filename: `f_${i}.mp4`,
+            size_bytes: 100,
+            has_proxy: false,
+            has_thumb: false,
+            has_filmstrip: false,
+            has_gpx: false,
+          },
+        },
+      };
+    });
+    const tracks = buildFilmstripTracks(manyCaptures, 1120, 1300);
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0].tiles.map((t) => t.key)).toEqual(['front_2', 'front_3', 'front_4', 'front_5', 'front_6']);
+
+    const capped = buildFilmstripTracks(manyCaptures, 0, 5000, 3);
+    expect(capped[0].tiles).toHaveLength(3);
   });
 });

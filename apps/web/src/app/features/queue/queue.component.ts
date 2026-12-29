@@ -11,18 +11,14 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
-import { ButtonModule } from 'primeng/button';
-import { CheckboxModule } from 'primeng/checkbox';
-import { InputTextModule } from 'primeng/inputtext';
-import { MessageModule } from 'primeng/message';
-import { TagModule } from 'primeng/tag';
 import type { QueueDaySummaryDto, QueueItemDto } from '@viofosync/shared';
 import { formatBytes, formatTime } from '../../core/format';
 import { WsProgressService } from '../../core/ws-progress.service';
+import { VsButtonComponent, VsIconComponent, VsMessageComponent, VsTagComponent, VsTooltipDirective } from '../../shared/ui';
 
 @Component({
   selector: 'vs-queue',
-  imports: [ScrollingModule, FormsModule, ButtonModule, CheckboxModule, InputTextModule, MessageModule, TagModule],
+  imports: [ScrollingModule, FormsModule, VsButtonComponent, VsIconComponent, VsMessageComponent, VsTagComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="max-w-7xl mx-auto flex flex-col gap-4">
@@ -31,13 +27,12 @@ import { WsProgressService } from '../../core/ws-progress.service';
           <h1 class="text-xl font-semibold">Downloads Queue &amp; Import</h1>
           <p class="text-xs text-[var(--vs-muted)]">Virtualized dashcam backlog, bulk actions, and manual clip upload</p>
         </div>
-        <div class="flex items-center gap-2">
-          <p-button label="Retry Failed" icon="pi pi-refresh" size="small" severity="secondary" (onClick)="retryFailed()" />
-          <p-button label="Prioritize 2h" icon="pi pi-bolt" size="small" severity="secondary" (onClick)="prioritizeRecent(2)" />
+        <div class="flex flex-wrap items-center gap-2">
+          <vs-button label="Retry Failed" icon="refresh" size="sm" severity="secondary" tooltip="Re-queue all failed downloads" (clicked)="retryFailed()" />
+          <vs-button label="Prioritize 2h" icon="bolt" size="sm" severity="secondary" tooltip="Move recordings from the last 2 hours to the front of the queue" (clicked)="prioritizeRecent(2)" />
         </div>
       </div>
 
-      <!-- KPI strip -->
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div class="vs-card p-3">
           <div class="text-xs text-[var(--vs-muted)]">Pending Clips</div>
@@ -58,36 +53,35 @@ import { WsProgressService } from '../../core/ws-progress.service';
       </div>
 
       @if (notice()) {
-        <p-message severity="info">{{ notice() }}</p-message>
+        <vs-message severity="info">{{ notice() }}</vs-message>
       }
 
-      <!-- Filter & bulk actions bar -->
       <div class="vs-card p-3 flex flex-wrap items-center gap-2">
         <input
-          pInputText
+          type="text"
           [ngModel]="search()"
           (ngModelChange)="search.set($event); reload()"
           placeholder="Search filename..."
-          class="w-56"
+          class="vs-input w-56"
+          vsTooltip="Filter queue entries by filename"
         />
-        <p-button label="Driving" size="small" [severity]="showDriving() ? 'primary' : 'secondary'" (onClick)="showDriving.set(!showDriving()); reload()" />
-        <p-button label="Parking" size="small" [severity]="showParking() ? 'primary' : 'secondary'" (onClick)="showParking.set(!showParking()); reload()" />
-        <p-button label="RO" size="small" [severity]="showRo() ? 'primary' : 'secondary'" (onClick)="showRo.set(!showRo()); reload()" />
+        <vs-button label="Driving" size="xs" [severity]="showDriving() ? 'primary' : 'secondary'" tooltip="Show normal driving clips" (clicked)="showDriving.set(!showDriving()); reload()" />
+        <vs-button label="Parking" size="xs" [severity]="showParking() ? 'primary' : 'secondary'" tooltip="Show parking mode clips" (clicked)="showParking.set(!showParking()); reload()" />
+        <vs-button label="RO" size="xs" [severity]="showRo() ? 'primary' : 'secondary'" tooltip="Show locked read-only event clips" (clicked)="showRo.set(!showRo()); reload()" />
 
         @if (selected().size > 0) {
           <div class="flex flex-wrap items-center gap-1.5 ml-auto">
-            <p-button label="Download Next" size="small" icon="pi pi-arrow-up" (onClick)="bulkAction('/api/queue/download-next')" />
-            <p-button label="Top" size="small" severity="secondary" (onClick)="bulkPrioritize('top')" />
-            <p-button label="Skip" size="small" severity="secondary" (onClick)="bulkAction('/api/queue/skip')" />
-            <p-button label="Unskip" size="small" severity="secondary" (onClick)="bulkAction('/api/queue/unskip')" />
-            <p-button label="Lock" size="small" severity="secondary" (onClick)="bulkAction('/api/queue/lock')" />
-            <p-button label="Delete Camera" size="small" severity="danger" icon="pi pi-trash" (onClick)="deleteFromCamera()" />
+            <vs-button label="Download Next" size="xs" icon="arrow-up" tooltip="Force download selected clips next regardless of scope" (clicked)="bulkAction('/api/queue/download-next')" />
+            <vs-button label="Top" size="xs" severity="secondary" tooltip="Move selected clips to top of queue" (clicked)="bulkPrioritize('top')" />
+            <vs-button label="Skip" size="xs" severity="secondary" tooltip="Skip downloading selected clips" (clicked)="bulkAction('/api/queue/skip')" />
+            <vs-button label="Unskip" size="xs" severity="secondary" tooltip="Re-enable skipped clips" (clicked)="bulkAction('/api/queue/unskip')" />
+            <vs-button label="Lock" size="xs" severity="secondary" tooltip="Protect selected clips from retention eviction" (clicked)="bulkAction('/api/queue/lock')" />
+            <vs-button label="Delete Camera" size="xs" severity="danger" icon="trash" tooltip="Delete verified clips from the camera SD card" (clicked)="deleteFromCamera()" />
           </div>
         }
       </div>
 
       <div class="grid lg:grid-cols-12 gap-4">
-        <!-- Day picker -->
         <div class="lg:col-span-3 vs-card p-2 flex lg:flex-col gap-1 overflow-x-auto lg:overflow-y-auto lg:max-h-[540px]">
           <button
             type="button"
@@ -110,7 +104,6 @@ import { WsProgressService } from '../../core/ws-progress.service';
           }
         </div>
 
-        <!-- Virtualized clip list -->
         <div class="lg:col-span-9 vs-card overflow-hidden">
           @if (items().length === 0) {
             <div class="p-8 text-center text-sm text-[var(--vs-muted)]">No queue items match the current filters.</div>
@@ -120,26 +113,27 @@ import { WsProgressService } from '../../core/ws-progress.service';
                 *cdkVirtualFor="let item of items(); trackBy: trackById"
                 class="h-[58px] px-3 border-b border-[var(--vs-border)] flex items-center gap-3 text-sm"
               >
-                <p-checkbox
-                  [binary]="true"
-                  [ngModel]="selected().has(item.filename)"
-                  (ngModelChange)="toggleSelect(item.filename, $event)"
+                <input
+                  type="checkbox"
+                  [checked]="selected().has(item.filename)"
+                  (change)="toggleSelect(item.filename, $any($event.target).checked)"
                   [attr.aria-label]="'Select ' + item.filename"
+                  class="h-4 w-4 accent-[var(--vs-accent)] cursor-pointer shrink-0"
                 />
                 <div class="min-w-0 flex-1">
                   <div class="flex items-center gap-2">
                     <span class="font-mono text-xs truncate">{{ item.filename }}</span>
                     @if (item.is_ro) {
-                      <p-tag severity="danger" value="RO" />
+                      <vs-tag severity="danger" value="RO" />
                     }
                     @if (item.event_type === 'parking') {
-                      <p-tag severity="info" value="P" />
+                      <vs-tag severity="info" value="P" />
                     }
                     @if (item.locked) {
-                      <i class="pi pi-lock text-xs text-[var(--vs-warn)]" aria-label="Locked"></i>
+                      <vs-icon name="lock" [size]="12" class="text-[var(--vs-warn)]" vsTooltip="Locked against auto-eviction" />
                     }
                     @if (item.held) {
-                      <p-tag severity="warn" [value]="item.stranded ? 'Stranded' : 'Held'" />
+                      <vs-tag severity="warn" [value]="item.stranded ? 'Stranded' : 'Held'" />
                     }
                   </div>
                   <div class="flex items-center gap-3 text-[11px] text-[var(--vs-muted)] mt-0.5">
@@ -153,22 +147,24 @@ import { WsProgressService } from '../../core/ws-progress.service';
                     }
                   </div>
                 </div>
-                <p-tag [severity]="stateSeverity(item.state)" [value]="item.state" />
+                <vs-tag [severity]="stateSeverity(item.state)" [value]="item.state" />
               </div>
             </cdk-virtual-scroll-viewport>
           }
         </div>
       </div>
 
-      <!-- Manual import panel -->
       <div class="vs-card p-4 flex flex-col gap-3">
         <h2 class="text-sm font-semibold">Manual Import</h2>
         <div class="flex flex-wrap items-center gap-2">
-          <input pInputText [(ngModel)]="importPath" placeholder="/recordings/import (optional override)" class="flex-1 min-w-56" />
-          <p-button label="Scan Folder" icon="pi pi-search" size="small" severity="secondary" (onClick)="scanFolder()" />
-          <p-button label="Ingest Folder" icon="pi pi-folder-open" size="small" (onClick)="ingestFolder()" />
-          <label class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[var(--vs-border)] text-xs cursor-pointer hover:bg-[var(--vs-surface-alt)]">
-            <i class="pi pi-upload"></i>
+          <input type="text" [(ngModel)]="importPath" placeholder="/recordings/import (optional override)" class="vs-input flex-1 min-w-56" vsTooltip="Folder path inside the container to scan for MP4 files" />
+          <vs-button label="Scan Folder" icon="search" size="sm" severity="secondary" tooltip="Preview MP4 clips found in the import folder" (clicked)="scanFolder()" />
+          <vs-button label="Ingest Folder" icon="folder-open" size="sm" tooltip="Copy recognized clips from the import folder into the archive" (clicked)="ingestFolder()" />
+          <label
+            vsTooltip="Upload MP4 clips directly from your browser"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--vs-border)] text-xs cursor-pointer hover:bg-[var(--vs-surface-alt)]"
+          >
+            <vs-icon name="upload" [size]="13" />
             <span>Upload MP4s</span>
             <input type="file" accept=".mp4,.MP4" multiple class="sr-only" (change)="uploadFiles($event)" />
           </label>

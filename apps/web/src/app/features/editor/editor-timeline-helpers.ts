@@ -78,15 +78,19 @@ export function buildFilmstripTracks(
   captures: readonly ArchiveCaptureGroupDto[],
   rangeStart: number,
   rangeEnd: number,
+  maxTilesPerTrack = 30,
 ): TimelineTrackRow[] {
+  const overlapping = captures
+    .filter((c) => c.key_ts + c.duration_s >= rangeStart && c.key_ts <= rangeEnd)
+    .slice(0, maxTilesPerTrack);
   const channels = new Set<CameraChannel>();
-  for (const c of captures) {
+  for (const c of overlapping) {
     for (const ch of c.channels) channels.add(ch);
   }
   const span = Math.max(1, rangeEnd - rangeStart);
   return [...channels].map((channel) => {
     const tiles: FilmstripTile[] = [];
-    for (const c of captures) {
+    for (const c of overlapping) {
       const slot = c.slots[channel];
       if (!slot) continue;
       const leftPct = pctOf(c.key_ts, rangeStart, rangeEnd);

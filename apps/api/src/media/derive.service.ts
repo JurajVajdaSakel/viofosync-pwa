@@ -15,6 +15,7 @@ const FILMSTRIP_TILE_H = 90;
 const WAVEFORM_SAMPLE_RATE = 2000;
 const WAVEFORM_BUCKETS_PER_SEC = 10;
 const MAX_FFMPEG_CONCURRENCY = 2;
+const PROCESS_BOOT_MS = Date.now();
 
 export function resolveMediaBinary(name: 'ffmpeg' | 'ffprobe'): string | null {
   const pathDirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
@@ -69,7 +70,9 @@ function runExec(bin: string, args: readonly string[], timeoutMs: number): Promi
 
 function failedRecently(failMarker: string, sourcePath: string): boolean {
   try {
-    return fs.statSync(failMarker).mtimeMs >= fs.statSync(sourcePath).mtimeMs;
+    const failMtime = fs.statSync(failMarker).mtimeMs;
+    if (failMtime < PROCESS_BOOT_MS) return false;
+    return failMtime >= fs.statSync(sourcePath).mtimeMs;
   } catch {
     return false;
   }
@@ -262,12 +265,37 @@ export class DeriveService implements OnModuleInit, OnModuleDestroy {
     ]);
   }
 
-  async ensureFilmstrip(clipId: number, videoPath: string): Promise<{ image: string; meta: FilmstripMetaDto } | null> {
+  isBusy(): boolean {
+    return this.limiter.activeCount >= MAX_FFMPEG_CONCURRENCY && this.limiter.queuedCount >= 2;
+  }
+
+  private readCachedFilmstrip(clipId: number): { image: string; meta: FilmstripMetaDto } | null {
     const img = this.filmstripImagePath(clipId);
     const metaFile = this.filmstripMetaPath(clipId);
     if (fs.existsSync(img) && fs.existsSync(metaFile)) {
       return { image: img, meta: JSON.parse(fs.readFileSync(metaFile, 'utf8')) as FilmstripMetaDto };
     }
+    return null;
+  }
+
+  async getFilmstripNonBlocking(
+    clipId: number,
+    videoPath: string,
+  ): Promise<{ image: string; meta: FilmstripMetaDto } | null> {
+    const cached = this.readCachedFilmstrip(clipId);
+    if (cached) return cached;
+    if (this.isBusy()) {
+      this.enqueue(clipId, 2);
+      return null;
+    }
+    return this.ensureFilmstrip(clipId, videoPath);
+  }
+
+  async ensureFilmstrip(clipId: number, videoPath: string): Promise<{ image: string; meta: FilmstripMetaDto } | null> {
+    const cached = this.readCachedFilmstrip(clipId);
+    if (cached) return cached;
+    const img = this.filmstripImagePath(clipId);
+    const metaFile = this.filmstripMetaPath(clipId);
     const fail = `${img}.fail`;
     if (failedRecently(fail, videoPath)) return null;
     const ffmpeg = resolveMediaBinary('ffmpeg');
@@ -277,9 +305,8 @@ export class DeriveService implements OnModuleInit, OnModuleDestroy {
     const frames = Math.max(1, Math.ceil(dur / FILMSTRIP_INTERVAL_S));
 
     return this.limiter.run(async () => {
-      if (fs.existsSync(img) && fs.existsSync(metaFile)) {
-        return { image: img, meta: JSON.parse(fs.readFileSync(metaFile, 'utf8')) as FilmstripMetaDto };
-      }
+      const hit = this.readCachedFilmstrip(clipId);
+      if (hit) return hit;
       fs.mkdirSync(path.dirname(img), { recursive: true });
       const tmpImg = `${img}.part.jpg`;
       const scalePad = `scale=${FILMSTRIP_TILE_W}:${FILMSTRIP_TILE_H}:force_original_aspect_ratio=decrease,pad=${FILMSTRIP_TILE_W}:${FILMSTRIP_TILE_H}:(ow-iw)/2:(oh-ih)/2`;

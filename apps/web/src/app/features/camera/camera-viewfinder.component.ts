@@ -1,9 +1,6 @@
 import { ChangeDetectionStrategy, Component, OnDestroy, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ButtonModule } from 'primeng/button';
-import { InputTextModule } from 'primeng/inputtext';
-import { SelectModule } from 'primeng/select';
-import { ToggleSwitchModule } from 'primeng/toggleswitch';
+import { VsButtonComponent, VsToggleComponent, VsTooltipDirective } from '../../shared/ui';
 
 type ViewfinderMode = 'copy' | 'transcode' | 'stills';
 
@@ -15,7 +12,7 @@ const MODE_OPTIONS: Array<{ label: string; value: ViewfinderMode }> = [
 
 @Component({
   selector: 'vs-camera-viewfinder',
-  imports: [FormsModule, ButtonModule, InputTextModule, SelectModule, ToggleSwitchModule],
+  imports: [FormsModule, VsButtonComponent, VsToggleComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="vs-card p-4 flex flex-col gap-3">
@@ -26,30 +23,35 @@ const MODE_OPTIONS: Array<{ label: string; value: ViewfinderMode }> = [
         </div>
         <div class="flex flex-wrap items-center gap-2 text-xs">
           <input
-            pInputText
+            type="text"
             [ngModel]="rtspPath()"
             (ngModelChange)="onPathChange($event)"
             placeholder="xxxx.mov"
-            class="w-28"
+            vsTooltip="Camera RTSP stream path (default: xxxx.mov)"
+            class="vs-input w-28"
           />
-          <p-select
+          <select
             [ngModel]="mode()"
             (ngModelChange)="onModeChange($event)"
-            [options]="modeOptions"
-            optionLabel="label"
-            optionValue="value"
-            class="w-44"
-          />
+            class="vs-select w-44"
+            vsTooltip="Choose fMP4 copy, compatible H.264 transcode, or 1 fps aiming stills"
+            aria-label="Viewfinder mode"
+          >
+            @for (opt of modeOptions; track opt.value) {
+              <option [value]="opt.value">{{ opt.label }}</option>
+            }
+          </select>
           <label class="flex items-center gap-1.5">
-            <p-toggleswitch [ngModel]="crosshair()" (ngModelChange)="crosshair.set($event)" />
+            <vs-toggle [checked]="crosshair()" (checkedChange)="crosshair.set($event)" tooltip="Overlay horizon/center aiming crosshair" ariaLabel="Toggle aiming grid" />
             <span>Grid</span>
           </label>
-          <p-button
+          <vs-button
             [label]="active() ? 'Stop' : 'Start'"
-            [icon]="active() ? 'pi pi-stop' : 'pi pi-video'"
-            size="small"
+            [icon]="active() ? 'stop' : 'video'"
+            size="sm"
             [severity]="active() ? 'danger' : 'primary'"
-            (onClick)="toggle()"
+            [tooltip]="active() ? 'Stop live RTSP viewfinder stream' : 'Start live RTSP viewfinder stream'"
+            (clicked)="toggle()"
           />
         </div>
       </div>

@@ -1,9 +1,8 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal } from '@angular/core';
-import { ProgressBarModule } from 'primeng/progressbar';
-import { TagModule } from 'primeng/tag';
 import type { ExportJobDto } from '@viofosync/shared';
 import { formatBytes } from '../../core/format';
 import { WsProgressService } from '../../core/ws-progress.service';
+import { VsProgressComponent, VsTagComponent } from '../../shared/ui';
 import { ExportJobActionsComponent } from './export-job-actions.component';
 import { ExportShareDialogComponent } from './export-share-dialog.component';
 
@@ -18,15 +17,15 @@ const SEVERITY_MAP: Record<string, 'success' | 'info' | 'warn' | 'danger' | 'sec
 
 @Component({
   selector: 'vs-export-job-row',
-  imports: [ExportJobActionsComponent, ExportShareDialogComponent, ProgressBarModule, TagModule],
+  imports: [ExportJobActionsComponent, ExportShareDialogComponent, VsProgressComponent, VsTagComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="vs-card p-3 flex flex-col gap-2 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2 min-w-0">
+        <div class="flex flex-wrap items-center gap-2 min-w-0">
           <span class="font-semibold truncate">{{ job().title || 'Export #' + job().id }}</span>
-          <p-tag [severity]="severity()" [value]="liveState().toUpperCase()" />
-          <p-tag severity="secondary" [value]="job().preset" />
+          <vs-tag [severity]="severity()" [value]="liveState().toUpperCase()" />
+          <vs-tag severity="secondary" [value]="job().preset" />
           @if (job().encoder) {
             <span class="font-mono text-[10px] text-[var(--vs-muted)]">{{ job().encoder }}</span>
           }
@@ -54,7 +53,10 @@ const SEVERITY_MAP: Record<string, 'success' | 'info' | 'warn' | 'danger' | 'sec
       />
 
       @if (liveState() === 'running' || liveState() === 'paused' || liveState() === 'queued') {
-        <p-progressbar [value]="livePct()" [showValue]="true" />
+        <div class="flex items-center gap-2">
+          <vs-progress [value]="livePct()" class="flex-1" />
+          <span class="font-mono text-[11px] text-[var(--vs-muted)] w-9 text-right">{{ livePct() }}%</span>
+        </div>
       }
       @if (job().error) {
         <div class="text-[11px] text-[var(--vs-danger)] font-mono truncate">{{ job().error }}</div>

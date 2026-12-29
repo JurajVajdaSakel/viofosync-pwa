@@ -11,15 +11,69 @@ import {
   output,
 } from '@angular/core';
 import { buildSpeedRouteGeoJson } from '@viofosync/shared';
-import { Map as MapLibreMap, Marker, type GeoJSONSource } from 'maplibre-gl';
+import { LngLatBounds, Map as MapLibreMap, Marker, type GeoJSONSource } from 'maplibre-gl';
 import type { ArchiveAnomaly, ArchiveJourneyDto, ArchiveStopDto } from './map-types';
 import { buildMapStyle } from '../../core/map-style';
 import { ThemeService } from '../../core/theme.service';
 
+function fitBoundsForJourneys(
+  map: MapLibreMap,
+  journeys: readonly ArchiveJourneyDto[],
+  selectedIdx: number | null,
+): void {
+  const focus =
+    selectedIdx !== null
+      ? journeys.filter((j) => j.index === selectedIdx)
+      : journeys;
+  const pts = (focus.length > 0 ? focus : journeys).flatMap((j) => j.points);
+  if (pts.length === 0) return;
+  if (pts.length === 1) {
+    map.flyTo({ center: [pts[0].lon, pts[0].lat], zoom: 14, duration: 300 });
+    return;
+  }
+  const bounds = new LngLatBounds();
+  for (const p of pts) bounds.extend([p.lon, p.lat]);
+  map.fitBounds(bounds, { padding: 40, maxZoom: 15, duration: 400 });
+}
+
+function ensureRouteLayers(map: MapLibreMap, fc: unknown): void {
+  const existing = map.getSource('routes') as GeoJSONSource | undefined;
+  if (existing) {
+    existing.setData(fc as never);
+    return;
+  }
+  map.addSource('routes', { type: 'geojson', data: fc as never });
+  map.addLayer({
+    id: 'routes-casing',
+    type: 'line',
+    source: 'routes',
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-width': 7.5, 'line-color': '#0f172a', 'line-opacity': 0.85 },
+  });
+  map.addLayer({
+    id: 'routes-speed',
+    type: 'line',
+    source: 'routes',
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: {
+      'line-width': 4.5,
+      'line-color': [
+        'interpolate',
+        ['linear'],
+        ['get', 'speed_mps'],
+        0, '#64748b',
+        8, '#22c55e',
+        18, '#eab308',
+        28, '#ef4444',
+      ],
+    },
+  });
+}
+
 @Component({
   selector: 'vs-journey-map',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  template: `<div #mapContainer class="vs-gesture-surface h-full w-full min-h-[220px] rounded-lg overflow-hidden border border-[var(--vs-border)]"></div>`,
+  template: `<div #mapContainer class="vs-gesture-surface h-full w-full min-h-[200px] rounded-lg overflow-hidden border border-[var(--vs-border)]"></div>`,
 })
 export class JourneyMapComponent implements AfterViewInit, OnDestroy {
   private readonly theme = inject(ThemeService);
@@ -27,6 +81,7 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
   readonly journeys = input<readonly ArchiveJourneyDto[]>([]);
   readonly stops = input<readonly ArchiveStopDto[]>([]);
   readonly anomalies = input<readonly ArchiveAnomaly[]>([]);
+  readonly selectedJourneyIndex = input<number | null>(null);
   readonly currentTs = input<number | null>(null);
   readonly seekTimestamp = output<number>();
 
@@ -38,12 +93,13 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
 
   constructor() {
     effect(() => {
-      const _j = this.journeys();
-      const _s = this.stops();
-      const _a = this.anomalies();
+      const j = this.journeys();
+      const s = this.stops();
+      const a = this.anomalies();
+      const sel = this.selectedJourneyIndex();
       if (this.loaded) {
-        this.renderRoutes(_j);
-        this.renderStopsAndAnomalies(_s, _a);
+        this.renderRoutes(j, sel);
+        this.renderStopsAndAnomalies(s, a);
       }
     });
     effect(() => {
@@ -59,11 +115,11 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
         container: this.mapContainer.nativeElement,
         style: buildMapStyle(this.theme.isDarkActive(), true),
         center: [-79.38, 43.65],
-        zoom: 12,
+        zoom: 11,
       });
       this.map.on('load', () => {
         this.loaded = true;
-        this.renderRoutes(this.journeys());
+        this.renderRoutes(this.journeys(), this.selectedJourneyIndex());
         this.renderStopsAndAnomalies(this.stops(), this.anomalies());
         this.updatePuck(this.currentTs());
       });
@@ -85,35 +141,11 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
     this.anomalyMarkers = [];
   }
 
-  private renderRoutes(journeys: readonly ArchiveJourneyDto[]): void {
+  private renderRoutes(journeys: readonly ArchiveJourneyDto[], selectedIdx: number | null): void {
     if (!this.map) return;
-    const fc = buildSpeedRouteGeoJson(journeys);
-    const existing = this.map.getSource('routes') as GeoJSONSource | undefined;
-    if (existing) {
-      existing.setData(fc as never);
-    } else {
-      this.map.addSource('routes', { type: 'geojson', data: fc as never });
-      this.map.addLayer({
-        id: 'routes-speed',
-        type: 'line',
-        source: 'routes',
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-width': 4,
-          'line-color': [
-            'interpolate',
-            ['linear'],
-            ['get', 'speed_mps'],
-            0, '#64748b',
-            8, '#22c55e',
-            18, '#eab308',
-            28, '#ef4444',
-          ],
-        },
-      });
-    }
-    const first = journeys[0]?.points[0];
-    if (first) this.map.flyTo({ center: [first.lon, first.lat], zoom: 13 });
+    const active = selectedIdx !== null ? journeys.filter((j) => j.index === selectedIdx) : journeys;
+    ensureRouteLayers(this.map, buildSpeedRouteGeoJson(active.length > 0 ? active : journeys));
+    fitBoundsForJourneys(this.map, journeys, selectedIdx);
   }
 
   private renderStopsAndAnomalies(stops: readonly ArchiveStopDto[], anomalies: readonly ArchiveAnomaly[]): void {

@@ -1,41 +1,43 @@
 import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
-import { ButtonModule } from 'primeng/button';
+import { VsButtonComponent, VsIconComponent, VsTooltipDirective } from '../../shared/ui';
 
 @Component({
   selector: 'vs-export-job-actions',
-  imports: [ButtonModule],
+  imports: [VsButtonComponent, VsIconComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="flex items-center gap-1.5">
+    <div class="flex flex-wrap items-center gap-1.5">
       @if (state() === 'running') {
-        <p-button icon="pi pi-pause" size="small" severity="secondary" ariaLabel="Pause" (onClick)="pause.emit()" />
+        <vs-button icon="pause" size="xs" severity="secondary" tooltip="Pause FFmpeg render" ariaLabel="Pause" (clicked)="pause.emit()" />
       }
       @if (state() === 'paused') {
-        <p-button icon="pi pi-play" size="small" ariaLabel="Resume" (onClick)="resume.emit()" />
+        <vs-button icon="play" size="xs" tooltip="Resume FFmpeg render" ariaLabel="Resume" (clicked)="resume.emit()" />
       }
       @if (state() === 'queued' || state() === 'running' || state() === 'paused') {
-        <p-button icon="pi pi-stop" size="small" severity="warn" ariaLabel="Cancel" (onClick)="cancel.emit()" />
+        <vs-button icon="stop" size="xs" severity="warn" tooltip="Cancel export job" ariaLabel="Cancel" (clicked)="cancel.emit()" />
       }
       @if (state() === 'done') {
         @if (previewable()) {
-          <p-button
+          <vs-button
             [label]="previewOpen() ? 'Hide' : 'Preview'"
-            icon="pi pi-eye"
-            size="small"
+            icon="eye"
+            size="xs"
             severity="secondary"
-            (onClick)="togglePreview.emit()"
+            tooltip="Preview rendered file inline"
+            (clicked)="togglePreview.emit()"
           />
         }
-        <p-button icon="pi pi-share-alt" size="small" severity="secondary" ariaLabel="Share" (onClick)="share.emit()" />
+        <vs-button icon="share" size="xs" severity="secondary" tooltip="Create or manage expiring share links" ariaLabel="Share" (clicked)="share.emit()" />
         <a
           [href]="'/api/exports/' + jobId() + '/file'"
-          class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--vs-accent)] text-white text-xs"
+          vsTooltip="Download exported file to your device"
+          class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--vs-accent)] text-[var(--vs-accent-fg)] text-[11px] font-medium"
         >
-          <i class="pi pi-download"></i>
+          <vs-icon name="download" [size]="12" />
           <span>Download</span>
         </a>
       }
-      <p-button icon="pi pi-trash" size="small" severity="danger" ariaLabel="Delete" (onClick)="remove.emit()" />
+      <vs-button icon="trash" size="xs" severity="danger" tooltip="Delete export job and rendered file" ariaLabel="Delete" (clicked)="remove.emit()" />
     </div>
   `,
 })

@@ -1,14 +1,12 @@
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
-import { ButtonModule } from 'primeng/button';
-import { MessageModule } from 'primeng/message';
-import { PasswordModule } from 'primeng/password';
 import { AuthStore } from '../../core/auth.store';
+import { VsButtonComponent, VsMessageComponent, VsPasswordComponent } from '../../shared/ui';
 
 @Component({
   selector: 'vs-login',
-  imports: [FormsModule, ButtonModule, PasswordModule, MessageModule],
+  imports: [FormsModule, VsButtonComponent, VsPasswordComponent, VsMessageComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="min-h-dvh flex items-center justify-center p-4 bg-[var(--vs-bg)]">
@@ -22,24 +20,27 @@ import { AuthStore } from '../../core/auth.store';
         </div>
 
         @if (error()) {
-          <p-message severity="error">{{ error() }}</p-message>
+          <vs-message severity="error">{{ error() }}</vs-message>
         }
 
         <form (ngSubmit)="submit()" class="flex flex-col gap-4">
           <div class="flex flex-col gap-1.5">
             <label for="login-pw" class="text-sm font-medium">Password</label>
-            <p-password
-              inputId="login-pw"
-              [(ngModel)]="password"
-              name="password"
-              [feedback]="false"
-              [toggleMask]="true"
-              fluid
+            <vs-password
+              [(value)]="password"
               autocomplete="current-password"
               placeholder="Enter password"
             />
           </div>
-          <p-button type="submit" label="Sign In" icon="pi pi-sign-in" [loading]="busy()" fluid />
+          <vs-button
+            type="submit"
+            label="Sign In"
+            icon="sign-in"
+            size="md"
+            [loading]="busy()"
+            [fluid]="true"
+            tooltip="Sign in to access your dashcam archive and controls"
+          />
         </form>
       </div>
     </div>
