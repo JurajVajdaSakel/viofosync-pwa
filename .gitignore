@@ -1,49 +1,34 @@
 # IDE
 .idea
-__pycache__
-venv
-/test/*
 .aider*
 
-# testing
-.pytest_cache
+# Scratch / testing
 tmp
+coverage/
 
-# mac
+# macOS
 .DS_Store
-
-
-.venv/*
-recordings/*
-
-# Python
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.ruff_cache/
 
 # App state / secrets
 *.db
 *.db-wal
 *.db-shm
 *.env
-viofosync.env
 config.json
+recordings/*
 
-# Editor
-.venv/
+# Docs
 docs/*
 !docs/SYNOLOGY_UPGRADE.md
 !docs/ARCHITECTURE_V3.md
 CLAUDE.md
 
-# Fallow / Node / TS Builds / Local Sandbox
+# Fallow / Node / TS / Angular builds / Local sandbox
 .fallow/
 .local-dev/
 node_modules/
 dist/
 .angular/
-coverage/
 *.tsbuildinfo
 
 # Superpowers brainstorming companion (local mockups)
