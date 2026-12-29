@@ -282,7 +282,11 @@ export class DeriveService implements OnModuleInit, OnModuleDestroy {
       }
       fs.mkdirSync(path.dirname(img), { recursive: true });
       const tmpImg = `${img}.part.jpg`;
-      const vf = `fps=1/${FILMSTRIP_INTERVAL_S},scale=${FILMSTRIP_TILE_W}:${FILMSTRIP_TILE_H}:force_original_aspect_ratio=decrease,pad=${FILMSTRIP_TILE_W}:${FILMSTRIP_TILE_H}:(ow-iw)/2:(oh-ih)/2,tile=${frames}x1`;
+      const scalePad = `scale=${FILMSTRIP_TILE_W}:${FILMSTRIP_TILE_H}:force_original_aspect_ratio=decrease,pad=${FILMSTRIP_TILE_W}:${FILMSTRIP_TILE_H}:(ow-iw)/2:(oh-ih)/2`;
+      const vf =
+        frames <= 1
+          ? scalePad
+          : `fps=1/${FILMSTRIP_INTERVAL_S}:round=up:eof_action=pass,${scalePad},tile=${frames}x1`;
       const res = await runExec(ffmpeg, ['-loglevel', 'error', '-y', '-i', videoPath, '-frames:v', '1', '-vf', vf, tmpImg], 60_000);
       if (res.code !== 0 || !fs.existsSync(tmpImg) || fs.statSync(tmpImg).size === 0) {
         safeUnlink(tmpImg);
@@ -355,7 +359,7 @@ export class DeriveService implements OnModuleInit, OnModuleDestroy {
         args: [
           '-loglevel', 'error', '-y', '-i', videoPath,
           '-vf', 'scale=960:-2',
-          '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27', '-g', '15', '-bf', '0',
+          '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27', '-g', '15', '-bf', '0', '-pix_fmt', 'yuv420p',
           '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart',
           tmp,
         ],

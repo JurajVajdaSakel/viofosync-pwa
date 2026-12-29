@@ -32,7 +32,7 @@ function makeClip(ffmpeg: string, outPath: string, size: string, freq = 440): vo
       '-loglevel', 'error', '-y',
       '-f', 'lavfi', '-i', `testsrc=duration=3:size=${size}:rate=15`,
       '-f', 'lavfi', '-i', `sine=frequency=${freq}:duration=3`,
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-pix_fmt', 'yuv420p',
       '-c:a', 'aac', '-b:a', '64k',
       outPath,
     ],

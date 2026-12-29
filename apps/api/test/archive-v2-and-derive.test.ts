@@ -26,7 +26,7 @@ function makeTestClip(ffmpeg: string, outPath: string, freq = 440): void {
       '-loglevel', 'error', '-y',
       '-f', 'lavfi', '-i', 'testsrc=duration=2:size=1280x720:rate=15',
       '-f', 'lavfi', '-i', `sine=frequency=${freq}:duration=2`,
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-pix_fmt', 'yuv420p',
       '-c:a', 'aac', '-b:a', '64k',
       outPath,
     ],
