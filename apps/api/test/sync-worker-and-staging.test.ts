@@ -189,9 +189,14 @@ describe('SyncWorker GPS triage, DELETE_AFTER_DOWNLOAD & .import-staging recover
     const queue = new QueueService(db, settings, hub);
     const worker = new SyncWorkerService(settings, db, queue, archive, storage, novatek, coord, hub, logs, notifyStub);
     const progressEvents: Array<{ speed_bps: number; eta_s: number | null }> = [];
+    const activeStatesDuringQueueChanged: Array<{ active_file: string | null; downloading_rows: number }> = [];
     const origBroadcast = hub.broadcast.bind(hub);
     hub.broadcast = (ev) => {
       if (ev.type === 'item_progress') progressEvents.push(ev.data);
+      if (ev.type === 'queue_changed') {
+        const cnt = (db.sqlite.prepare("SELECT COUNT(*) AS n FROM download_queue WHERE state = 'downloading'").get() as { n: number }).n;
+        activeStatesDuringQueueChanged.push({ active_file: hub.lastState.active_file, downloading_rows: cnt });
+      }
       origBroadcast(ev);
     };
 
@@ -199,6 +204,8 @@ describe('SyncWorker GPS triage, DELETE_AFTER_DOWNLOAD & .import-staging recover
     expect(progressEvents.length).toBeGreaterThanOrEqual(1);
     expect(progressEvents[0].speed_bps).toBeGreaterThan(0);
     expect(progressEvents[0].eta_s).not.toBeNull();
+    expect(activeStatesDuringQueueChanged.some((s) => s.active_file !== null && s.downloading_rows === 1)).toBe(true);
+    expect(hub.lastState.active_file).toBeNull();
 
     // Newest clip held while recording (2001=1)
     const newestRow = db.sqlite

@@ -17,8 +17,13 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
-import type { CameraVehicleDto, SyncScope } from '@viofosync/shared';
-import { SYNC_SCOPES } from '@viofosync/shared';
+import type {
+  CameraVehicleDto,
+  QueueSortMode,
+  QueueStateFilter,
+  SyncScope,
+} from '@viofosync/shared';
+import { QUEUE_SORT_MODES, QUEUE_STATE_FILTERS, SYNC_SCOPES } from '@viofosync/shared';
 import { CsrfGuard, SessionGuard } from '../auth/auth.guards.js';
 import { SettingsService } from '../config/settings.service.js';
 import { HubService } from '../hub/hub.service.js';
@@ -28,6 +33,19 @@ import { CamerasService } from '../cameras/cameras.service.js';
 import { DbService } from '../db/db.service.js';
 import { QueueService } from './queue.service.js';
 import { SyncWorkerService } from './sync-worker.service.js';
+
+interface QueueQueryParams {
+  page?: string;
+  per_page?: string;
+  search?: string;
+  driving?: string;
+  parking?: string;
+  ro?: string;
+  camera_id?: string;
+  state?: string;
+  sort?: string;
+  held_only?: string;
+}
 
 @Controller('api')
 @UseGuards(SessionGuard)
@@ -59,27 +77,53 @@ export class QueueController {
     return raw && /^\d+$/.test(raw) ? Number(raw) : undefined;
   }
 
+  private parseState(raw?: string): QueueStateFilter {
+    if (raw && (QUEUE_STATE_FILTERS as readonly string[]).includes(raw)) {
+      return raw as QueueStateFilter;
+    }
+    return 'all';
+  }
+
+  private parseSort(raw?: string): QueueSortMode {
+    if (raw && (QUEUE_SORT_MODES as readonly string[]).includes(raw)) {
+      return raw as QueueSortMode;
+    }
+    return 'order';
+  }
+
+  private parseFilterQuery(q: QueueQueryParams) {
+    return {
+      search: q.search,
+      driving: q.driving !== 'false',
+      parking: q.parking !== 'false',
+      ro: q.ro !== 'false',
+      cameraId: this.parseCameraId(q.camera_id),
+      state: this.parseState(q.state),
+      sort: this.parseSort(q.sort),
+      heldOnly: q.held_only === 'true',
+    };
+  }
+
   @Get('queue')
-  listQueue(
-    @Query('page') page = '1',
-    @Query('per_page') perPage = '100',
-    @Query('search') search?: string,
-    @Query('driving') driving = 'true',
-    @Query('parking') parking = 'true',
-    @Query('ro') ro = 'true',
-    @Query('camera_id') cameraId?: string,
-  ) {
+  listQueue(@Query() q: QueueQueryParams) {
     const { scope, otherScope } = this.worker.getActiveScopes();
     return this.queue.listPage({
-      page: Number(page),
-      perPage: Number(perPage),
-      search,
-      driving: driving !== 'false',
-      parking: parking !== 'false',
-      ro: ro !== 'false',
-      cameraId: this.parseCameraId(cameraId),
+      page: Number(q.page ?? '1'),
+      perPage: Number(q.per_page ?? '100'),
+      ...this.parseFilterQuery(q),
       scope,
       otherScope,
+    });
+  }
+
+  @Get('queue/summary')
+  queueSummary(@Query() q: QueueQueryParams) {
+    const { scope, otherScope } = this.worker.getActiveScopes();
+    return this.queue.getSummary({
+      ...this.parseFilterQuery(q),
+      scope,
+      otherScope,
+      activeFilename: this.hub.lastState.active_file,
     });
   }
 
@@ -139,43 +183,19 @@ export class QueueController {
   }
 
   @Get('queue/days')
-  listDays(
-    @Query('search') search?: string,
-    @Query('driving') driving = 'true',
-    @Query('parking') parking = 'true',
-    @Query('ro') ro = 'true',
-    @Query('camera_id') cameraId?: string,
-  ) {
-    return {
-      days: this.queue.listDays({
-        search,
-        driving: driving !== 'false',
-        parking: parking !== 'false',
-        ro: ro !== 'false',
-        cameraId: this.parseCameraId(cameraId),
-      }),
-    };
+  listDays(@Query() q: QueueQueryParams) {
+    const { scope } = this.worker.getActiveScopes();
+    return { days: this.queue.listDays({ ...this.parseFilterQuery(q), scope }) };
   }
 
   @Get('queue/day/:day')
-  listDay(
-    @Param('day') day: string,
-    @Query('search') search?: string,
-    @Query('driving') driving = 'true',
-    @Query('parking') parking = 'true',
-    @Query('ro') ro = 'true',
-    @Query('camera_id') cameraId?: string,
-  ) {
+  listDay(@Param('day') day: string, @Query() q: QueueQueryParams) {
     const { scope, otherScope } = this.worker.getActiveScopes();
     return {
       day,
       items: this.queue.listDayItems({
         day,
-        search,
-        driving: driving !== 'false',
-        parking: parking !== 'false',
-        ro: ro !== 'false',
-        cameraId: this.parseCameraId(cameraId),
+        ...this.parseFilterQuery(q),
         scope,
         otherScope,
       }),

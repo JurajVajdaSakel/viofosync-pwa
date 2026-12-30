@@ -135,16 +135,14 @@ export class WsProgressService implements OnDestroy {
 
   private pruneCompletedProgress(activeFile: string | null): void {
     const cur = this.itemProgress();
-    let changed = false;
-    const next: Record<string, ItemProgressPayload> = {};
-    for (const [name, p] of Object.entries(cur)) {
-      if (name !== activeFile && p.total_bytes > 0 && p.bytes_done >= p.total_bytes) {
-        changed = true;
-        continue;
-      }
-      next[name] = p;
+    const keys = Object.keys(cur);
+    if (keys.length === 0) return;
+    if (!activeFile) {
+      this.itemProgress.set({});
+      return;
     }
-    if (changed) this.itemProgress.set(next);
+    if (keys.every((name) => name === activeFile)) return;
+    this.itemProgress.set(cur[activeFile] ? { [activeFile]: cur[activeFile] } : {});
   }
 
   ngOnDestroy(): void {

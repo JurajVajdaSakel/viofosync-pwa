@@ -37,6 +37,20 @@ describe('WsProgressService surgical signal updates', () => {
     expect(svc.exportProgress()[7].progress).toBe(0.42);
     expect(svc.syncStatus().pending_count).toBe(3);
     expect(svc.queueVersion()).toBe(1);
+
+    // Incomplete progress for inactive files is pruned when active_file advances or clears
+    svc.applyEvent({
+      type: 'sync_status',
+      data: { ...svc.syncStatus(), active_file: 'B.MP4' },
+    });
+    expect(svc.itemProgress()['A.MP4']).toBeUndefined();
+    expect(svc.itemProgress()['B.MP4'].bytes_done).toBe(20);
+
+    svc.applyEvent({
+      type: 'sync_status',
+      data: { ...svc.syncStatus(), active_file: null },
+    });
+    expect(svc.itemProgress()).toEqual({});
     svc.disconnect();
   });
 

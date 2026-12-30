@@ -143,14 +143,50 @@ export interface QueueItemDto {
   stranded?: boolean;
 }
 
+export const QUEUE_STATE_FILTERS = [
+  'actionable',
+  'downloading',
+  'pending',
+  'failed',
+  'skipped',
+  'completed',
+  'all',
+] as const;
+
+export type QueueStateFilter = (typeof QUEUE_STATE_FILTERS)[number];
+
+export const QUEUE_SORT_MODES = ['order', 'newest', 'largest'] as const;
+
+export type QueueSortMode = (typeof QUEUE_SORT_MODES)[number];
+
 export interface QueueDaySummaryDto {
   day: string;
   total: number;
+  downloading: number;
   pending: number;
+  held: number;
   done: number;
   failed: number;
   skipped: number;
+  gone: number;
   total_bytes: number;
+  pending_bytes: number;
+}
+
+export interface QueueSummaryDto {
+  total: number;
+  actionable: number;
+  downloading: number;
+  pending: number;
+  pending_bytes: number;
+  held: number;
+  failed: number;
+  skipped: number;
+  done: number;
+  done_today: number;
+  gone: number;
+  completed: number;
+  active_item: QueueItemDto | null;
 }
 
 export interface ScopePreviewDto {

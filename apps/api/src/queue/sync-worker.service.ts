@@ -319,6 +319,7 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     const dest = this.queue.destPathFor(item.filename, item.recorded_at ?? now, ro);
     this.db.sqlite.prepare("UPDATE download_queue SET state = 'downloading', started_at = ? WHERE id = ?").run(now, item.id);
     this.hub.updateStatus({ active_file: item.filename });
+    this.queue.emitQueueChanged();
     const downloadStartedAt = Date.now();
     let lastProgressAt = 0;
     try {
@@ -360,6 +361,10 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
       this.db.sqlite
         .prepare("UPDATE download_queue SET state = 'failed', attempts = attempts + 1, last_attempt_at = ?, last_error = ? WHERE id = ?")
         .run(Math.floor(Date.now() / 1000), err instanceof Error ? err.message : String(err), item.id);
+    } finally {
+      if (this.hub.lastState.active_file === item.filename) {
+        this.hub.updateStatus({ active_file: null });
+      }
     }
   }
 
