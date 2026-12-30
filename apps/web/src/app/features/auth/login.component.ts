@@ -60,7 +60,7 @@ export class LoginComponent {
     this.error.set(null);
     try {
       await this.auth.login(this.password);
-      await this.router.navigate(['/queue']);
+      await this.router.navigate(['/dashboard']);
     } catch (err: unknown) {
       const msg =
         (err as { error?: { message?: string } })?.error?.message ?? 'Invalid password or rate limit reached';

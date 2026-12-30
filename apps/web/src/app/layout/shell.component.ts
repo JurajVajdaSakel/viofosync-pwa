@@ -237,6 +237,7 @@ export class ShellComponent implements OnInit, OnDestroy {
   readonly moreOpen = signal(false);
 
   readonly navItems: readonly NavItem[] = [
+    { label: 'Dashboard', path: '/dashboard', icon: 'dashboard', tip: 'Overview of dashcam status, recent journeys, incidents, storage, and exports' },
     { label: 'Archive', path: '/archive', icon: 'video', tip: 'Browse archived days, journeys, maps, and 3-channel playback' },
     { label: 'Journeys', path: '/journeys', icon: 'map', tip: 'Browse all GPS driving journeys and watch their videos' },
     { label: 'Editor', path: '/editor', icon: 'sliders', tip: 'Open Studio NLE multi-track timeline editor & compositor' },
@@ -248,13 +249,14 @@ export class ShellComponent implements OnInit, OnDestroy {
   ];
 
   readonly mobileNavItems: readonly NavItem[] = [
+    { label: 'Dashboard', path: '/dashboard', icon: 'dashboard', tip: 'Dashboard' },
     { label: 'Archive', path: '/archive', icon: 'video', tip: 'Archive' },
     { label: 'Journeys', path: '/journeys', icon: 'map', tip: 'Journeys' },
     { label: 'Queue', path: '/queue', icon: 'list', tip: 'Queue' },
-    { label: 'Camera', path: '/camera', icon: 'camera', tip: 'Camera' },
   ];
 
   readonly mobileMoreItems: readonly NavItem[] = [
+    { label: 'Camera', path: '/camera', icon: 'camera', tip: 'Camera' },
     { label: 'Editor', path: '/editor', icon: 'sliders', tip: 'Editor' },
     { label: 'Exports', path: '/exports', icon: 'download', tip: 'Exports' },
     { label: 'Logs', path: '/logs', icon: 'file-edit', tip: 'Logs' },

@@ -1,6 +1,7 @@
 export * from './archive.js';
 export * from './cameras.js';
 export * from './command-map.js';
+export * from './dashboard.js';
 export * from './dtos.js';
 export * from './editor.js';
 export * from './events.js';

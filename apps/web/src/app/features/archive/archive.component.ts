@@ -1,6 +1,6 @@
 import { HttpClient } from '@angular/common/http';
 import { ChangeDetectionStrategy, Component, OnInit, ViewChild, computed, effect, inject, signal } from '@angular/core';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import type {
   ArchiveCaptureGroupDto,
@@ -119,6 +119,7 @@ import {
 })
 export class ArchiveComponent implements OnInit {
   private readonly http = inject(HttpClient);
+  private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly ws = inject(WsProgressService);
   readonly vehiclesStore = inject(VehiclesStore);
@@ -167,9 +168,21 @@ export class ArchiveComponent implements OnInit {
     });
   }
 
+  private parseInitialQuery(): { day: string | null; ts: number | null } {
+    const qDay = this.route.snapshot.queryParamMap.get('day');
+    const qTsRaw = this.route.snapshot.queryParamMap.get('ts');
+    const ts = qTsRaw !== null && qTsRaw !== '' ? Number(qTsRaw) : null;
+    return {
+      day: qDay && /^\d{4}-\d{2}-\d{2}$/.test(qDay) ? qDay : null,
+      ts: ts !== null && Number.isFinite(ts) ? ts : null,
+    };
+  }
+
   async ngOnInit(): Promise<void> {
     void this.vehiclesStore.load();
-    await this.loadDays();
+    const { day, ts } = this.parseInitialQuery();
+    await this.loadDays(day);
+    if (ts !== null && this.captures().length > 0) this.seekByTimestamp(ts);
   }
 
   async selectVehicle(cameraId: number | null): Promise<void> {
@@ -190,14 +203,14 @@ export class ArchiveComponent implements OnInit {
     return params;
   }
 
-  async loadDays(): Promise<void> {
+  async loadDays(preferredDay: string | null = null): Promise<void> {
     const res = await firstValueFrom(
       this.http.get<{ days: ArchiveDayCardDto[] }>('/api/archive/days', { params: this.archiveFilterParams() }),
     );
     this.days.set(res.days);
-    if (!this.selectedDay() && res.days.length > 0) {
-      await this.selectDay(res.days[0].day);
-    }
+    if (this.selectedDay()) return;
+    const target = preferredDay ?? res.days[0]?.day ?? null;
+    if (target) await this.selectDay(target);
   }
 
   async toggleFilter(kind: 'driving' | 'parking' | 'ro'): Promise<void> {

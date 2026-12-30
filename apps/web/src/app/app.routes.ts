@@ -14,7 +14,7 @@ const requireAuthGuard: CanActivateFn = () => {
 const setupOnlyGuard: CanActivateFn = () => {
   const auth = inject(AuthStore);
   const router = inject(Router);
-  if (!auth.isUnconfigured()) return router.createUrlTree(['/queue']);
+  if (!auth.isUnconfigured()) return router.createUrlTree(['/dashboard']);
   return true;
 };
 
@@ -37,7 +37,11 @@ export const routes: Routes = [
     component: ShellComponent,
     canActivate: [requireAuthGuard],
     children: [
-      { path: '', pathMatch: 'full', redirectTo: 'queue' },
+      { path: '', pathMatch: 'full', redirectTo: 'dashboard' },
+      {
+        path: 'dashboard',
+        loadComponent: () => import('./features/dashboard/dashboard.component').then((m) => m.DashboardComponent),
+      },
       {
         path: 'archive',
         loadComponent: () => import('./features/archive/archive.component').then((m) => m.ArchiveComponent),

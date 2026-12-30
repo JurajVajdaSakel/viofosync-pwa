@@ -106,6 +106,13 @@ async function runChecks(port, configDir) {
 
   const rShareApi = await httpReq(port, '/api/shares/public/nonexistent');
   assert(rShareApi.status === 404 && String(rShareApi.headers['content-type'] ?? '').includes('application/json'), 'bad /api/shares/public/:token response');
+
+  const rDash = await httpReq(port, '/api/dashboard', { headers: { cookie } });
+  assert(rDash.status === 200, `GET /api/dashboard returned ${rDash.status}`);
+  const dash = JSON.parse(rDash.body);
+  for (const key of ['archive', 'storage', 'queue', 'recent_journeys', 'logs']) {
+    assert(key in dash, `GET /api/dashboard missing required key "${key}"`);
+  }
 }
 
 async function main() {

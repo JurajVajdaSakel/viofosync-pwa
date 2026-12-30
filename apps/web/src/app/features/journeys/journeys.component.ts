@@ -1,7 +1,7 @@
 import { HttpClient } from '@angular/common/http';
 import { ChangeDetectionStrategy, Component, OnInit, ViewChild, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import type {
   ArchiveCaptureGroupDto,
@@ -199,6 +199,7 @@ import { CollagePlayerComponent } from '../player/collage-player.component';
 })
 export class JourneysComponent implements OnInit {
   private readonly http = inject(HttpClient);
+  private readonly route = inject(ActivatedRoute);
   readonly vehiclesStore = inject(VehiclesStore);
   @ViewChild(CollagePlayerComponent) private player?: CollagePlayerComponent;
 
@@ -216,6 +217,7 @@ export class JourneysComponent implements OnInit {
 
   private readonly dayCache = new Map<string, ArchiveDayDetailDto>();
   private selectSeq = 0;
+  private initialDeepLinkHandled = false;
 
   readonly Math = Math;
   readonly String = String;
@@ -272,6 +274,16 @@ export class JourneysComponent implements OnInit {
     await this.loadJourneys();
   }
 
+  private pickInitialJourney(list: readonly JourneyListItemDto[]): JourneyListItemDto {
+    if (this.initialDeepLinkHandled) return list[0];
+    this.initialDeepLinkHandled = true;
+    const qDay = this.route.snapshot.queryParamMap.get('day');
+    if (!qDay) return list[0];
+    const qRaw = this.route.snapshot.queryParamMap.get('journey');
+    const qIdx = qRaw !== null && /^\d+$/.test(qRaw) ? Number(qRaw) : null;
+    return list.find((j) => j.day === qDay && (qIdx === null || j.index === qIdx)) ?? list[0];
+  }
+
   private async loadJourneys(): Promise<void> {
     this.loading.set(true);
     try {
@@ -283,7 +295,7 @@ export class JourneysComponent implements OnInit {
       );
       this.journeys.set(res.journeys);
       if (res.journeys.length > 0) {
-        await this.selectJourney(res.journeys[0], false);
+        await this.selectJourney(this.pickInitialJourney(res.journeys), false);
       }
       void this.resolveLabelsBackground(res.journeys);
     } finally {

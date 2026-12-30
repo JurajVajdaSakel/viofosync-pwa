@@ -174,7 +174,7 @@ export class SetupComponent {
       );
       this.auth.markConfigured(res.csrf);
       await this.auth.bootstrap(true);
-      await this.router.navigate(['/queue']);
+      await this.router.navigate(['/dashboard']);
     } catch (err: unknown) {
       this.error.set((err as { error?: { message?: string } })?.error?.message ?? 'Setup failed');
     } finally {

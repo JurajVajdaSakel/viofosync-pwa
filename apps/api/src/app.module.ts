@@ -4,6 +4,7 @@ import { AuthModule } from './auth/auth.module.js';
 import { CamerasModule } from './cameras/cameras.module.js';
 import { ConfigModule } from './config/config.module.js';
 import { SettingsController } from './config/settings.controller.js';
+import { DashboardModule } from './dashboard/dashboard.module.js';
 import { DbModule } from './db/db.module.js';
 import { DebugModule } from './debug/debug.module.js';
 import { EditorModule } from './editor/editor.module.js';
@@ -34,6 +35,7 @@ import { StorageModule } from './storage/storage.module.js';
     NovatekModule,
     StorageModule,
     ArchiveModule,
+    DashboardModule,
     QueueModule,
     ImportsModule,
     DebugModule,
