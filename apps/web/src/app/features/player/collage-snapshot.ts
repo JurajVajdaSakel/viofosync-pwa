@@ -97,36 +97,67 @@ export function collageCellClass(layout: CollageLayoutId, index: number): string
 export function restoreVideosAfterTierSwitch(
   videos: readonly HTMLVideoElement[],
   applyRestore: () => void,
-): void {
-  if (videos.length === 0 || videos.every((v) => v.readyState >= 1)) {
+  opts?: { minReadyState?: number; timeoutMs?: number },
+): () => void {
+  const minReadyState = opts?.minReadyState ?? 1;
+  const timeoutMs = opts?.timeoutMs ?? 3000;
+  const readyEvent = minReadyState >= 3 ? 'canplay' : 'loadedmetadata';
+
+  if (videos.length === 0 || videos.every((v) => v.readyState >= minReadyState)) {
     applyRestore();
-    return;
+    return () => {};
   }
+
   let remaining = videos.length;
   let fired = false;
+  const cleanups: Array<() => void> = [];
+
+  const cleanup = () => {
+    clearTimeout(fallback);
+    for (const fn of cleanups) fn();
+    cleanups.length = 0;
+  };
+
   const finish = () => {
     if (fired) return;
     fired = true;
+    cleanup();
     applyRestore();
   };
-  const onMeta = () => {
+
+  const onReady = () => {
     remaining -= 1;
     if (remaining <= 0) finish();
   };
-  const fallback = setTimeout(finish, 3000);
+
+  const fallback = setTimeout(finish, timeoutMs);
+
   for (const v of videos) {
-    if (v.readyState >= 1) onMeta();
-    else {
-      v.addEventListener(
-        'loadedmetadata',
-        () => {
-          onMeta();
-          if (remaining <= 0) clearTimeout(fallback);
-        },
-        { once: true },
-      );
+    if (v.readyState >= minReadyState) {
+      onReady();
+      continue;
     }
+    if (minReadyState >= 3 && v.preload !== 'auto') {
+      v.preload = 'auto';
+    }
+    let settled = false;
+    const handler = () => {
+      if (settled) return;
+      settled = true;
+      onReady();
+    };
+    v.addEventListener(readyEvent, handler, { once: true });
+    v.addEventListener('error', handler, { once: true });
+    cleanups.push(() => {
+      v.removeEventListener(readyEvent, handler);
+      v.removeEventListener('error', handler);
+    });
   }
+
+  return () => {
+    fired = true;
+    cleanup();
+  };
 }
 
 export function downloadCollageSnapshot(

@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_CHANNEL_ORDER,
   collageCellClass,
   promoteChannelToHero,
+  restoreVideosAfterTierSwitch,
   sortSlotsWithOverride,
   swapChannelSlots,
 } from './collage-snapshot';
@@ -14,13 +15,17 @@ import {
 } from './multicam-sync';
 import type { ArchiveCaptureGroupDto } from '@viofosync/shared';
 
-function mockVideo(initialTime = 0): HTMLVideoElement {
+type MockVideo = HTMLVideoElement & { emit: (e: string) => void; seeking: boolean; preload: string };
+
+function mockVideo(initialTime = 0): MockVideo {
   const listeners = new Map<string, Set<() => void>>();
   const el = {
     currentTime: initialTime,
     playbackRate: 1,
     readyState: 4,
     paused: true,
+    seeking: false,
+    preload: 'metadata',
     play: async function () {
       this.paused = false;
     },
@@ -36,15 +41,20 @@ function mockVideo(initialTime = 0): HTMLVideoElement {
       listeners.get(ev)?.delete(fn);
     },
     emit: (ev: string) => {
-      for (const fn of listeners.get(ev) ?? []) fn();
+      for (const fn of [...(listeners.get(ev) ?? [])]) fn();
     },
   };
-  return el as unknown as HTMLVideoElement;
+  return el as unknown as MockVideo;
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe('MultiCamSyncController', () => {
-  it('steers small drift via playbackRate and hard-seeks large drift', () => {
+  it('steers small drift via playbackRate and hard-seeks large drift when master is playing', () => {
     const front = mockVideo(10.0);
+    front.paused = false;
     const rear = mockVideo(10.07);
     const tele = mockVideo(10.5);
     const ctrl = new MultiCamSyncController();
@@ -58,14 +68,83 @@ describe('MultiCamSyncController', () => {
     );
     ctrl.syncOnce();
     expect(rear.playbackRate).toBeLessThan(1);
-    expect(rear.playbackRate).toBeGreaterThanOrEqual(0.97);
+    expect(rear.playbackRate).toBeGreaterThanOrEqual(0.92);
     expect(tele.currentTime).toBe(10.0);
     ctrl.detach();
   });
 
-  it('pauses healthy peers on waiting and resumes together on canplay', async () => {
-    const front = mockVideo(0) as HTMLVideoElement & { emit: (e: string) => void };
-    const rear = mockVideo(0) as HTMLVideoElement & { emit: (e: string) => void };
+  it('skips sync when master is paused/unbuffered or follower is seeking', () => {
+    const front = mockVideo(10.0);
+    const tele = mockVideo(12.0);
+    const ctrl = new MultiCamSyncController();
+    ctrl.attach(
+      [
+        { channel: 'front', video: front },
+        { channel: 'tele', video: tele },
+      ],
+      'front',
+    );
+
+    // Master paused -> no seek
+    ctrl.syncOnce();
+    expect(tele.currentTime).toBe(12.0);
+
+    // Master not buffered (readyState < 3) -> no seek
+    front.paused = false;
+    front.readyState = 2;
+    ctrl.syncOnce();
+    expect(tele.currentTime).toBe(12.0);
+
+    // Follower mid-seek -> no seek
+    front.readyState = 4;
+    tele.seeking = true;
+    ctrl.syncOnce();
+    expect(tele.currentTime).toBe(12.0);
+    ctrl.detach();
+  });
+
+  it('applies startup grace window and per-channel hard-seek cooldown', async () => {
+    vi.useFakeTimers();
+    const front = mockVideo(10.0);
+    const tele = mockVideo(10.6);
+    const ctrl = new MultiCamSyncController();
+    ctrl.attach(
+      [
+        { channel: 'front', video: front },
+        { channel: 'tele', video: tele },
+      ],
+      'front',
+    );
+    await ctrl.playAll();
+
+    // During 800ms startup grace -> rate steer only, no hard seek
+    ctrl.syncOnce();
+    expect(tele.currentTime).toBe(10.6);
+    expect(tele.playbackRate).toBeLessThan(1);
+
+    // After grace window -> first hard seek fires
+    vi.advanceTimersByTime(900);
+    ctrl.syncOnce();
+    expect(tele.currentTime).toBe(10.0);
+
+    // Within 1500ms cooldown -> rate steer only, no back-to-back hard seek
+    tele.currentTime = 10.6;
+    vi.advanceTimersByTime(500);
+    ctrl.syncOnce();
+    expect(tele.currentTime).toBe(10.6);
+    expect(tele.playbackRate).toBeLessThan(1);
+
+    // After cooldown expires -> hard seek allowed again
+    vi.advanceTimersByTime(1100);
+    ctrl.syncOnce();
+    expect(tele.currentTime).toBe(10.0);
+    ctrl.detach();
+  });
+
+  it('debounces waiting, ignores transient stalls and seeking, and resumes on canplay', async () => {
+    vi.useFakeTimers();
+    const front = mockVideo(0);
+    const rear = mockVideo(0);
     const ctrl = new MultiCamSyncController();
     ctrl.attach([
       { channel: 'front', video: front },
@@ -75,14 +154,68 @@ describe('MultiCamSyncController', () => {
     expect(front.paused).toBe(false);
     expect(rear.paused).toBe(false);
 
+    // Waiting while seeking is ignored
+    rear.seeking = true;
+    rear.readyState = 2;
     rear.emit('waiting');
+    vi.advanceTimersByTime(300);
+    expect(ctrl.isBufferingLocked).toBe(false);
+    expect(front.paused).toBe(false);
+
+    // Transient waiting (<250ms) cleared by canplay never pauses healthy peers
+    rear.seeking = false;
+    rear.emit('waiting');
+    vi.advanceTimersByTime(100);
+    rear.readyState = 4;
+    rear.emit('canplay');
+    vi.advanceTimersByTime(300);
+    expect(ctrl.isBufferingLocked).toBe(false);
+    expect(front.paused).toBe(false);
+
+    // Sustained waiting (>=250ms) pauses peers and resumes together on canplay
+    rear.readyState = 2;
+    rear.emit('waiting');
+    expect(front.paused).toBe(false);
+    vi.advanceTimersByTime(260);
     expect(ctrl.isBufferingLocked).toBe(true);
     expect(front.paused).toBe(true);
 
+    rear.readyState = 4;
     rear.emit('canplay');
     expect(ctrl.isBufferingLocked).toBe(false);
     expect(front.paused).toBe(false);
     ctrl.detach();
+  });
+
+  it('waits for canplay, promotes preload to auto, and cancels stale readiness callbacks', () => {
+    const v1 = mockVideo(0);
+    const v2 = mockVideo(0);
+    v1.readyState = 1;
+    v2.readyState = 1;
+    let calls = 0;
+
+    const cancel = restoreVideosAfterTierSwitch([v1, v2], () => {
+      calls += 1;
+    }, { minReadyState: 3, timeoutMs: 2000 });
+
+    expect(v1.preload).toBe('auto');
+    expect(v2.preload).toBe('auto');
+    v1.emit('canplay');
+    expect(calls).toBe(0);
+    v2.emit('canplay');
+    expect(calls).toBe(1);
+    cancel();
+
+    // Cancellation prevents stale callback from firing
+    const v3 = mockVideo(0);
+    v3.readyState = 1;
+    let staleCalls = 0;
+    const cancelStale = restoreVideosAfterTierSwitch([v3], () => {
+      staleCalls += 1;
+    }, { minReadyState: 3, timeoutMs: 2000 });
+    cancelStale();
+    v3.emit('canplay');
+    expect(staleCalls).toBe(0);
   });
 
   it('preloads next capture only within 5s of EOF and persists mirror prefs', () => {

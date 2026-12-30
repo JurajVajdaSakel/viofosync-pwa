@@ -40,10 +40,15 @@ export interface VideoSlotHandle {
   video: HTMLVideoElement;
 }
 
+const STARTUP_GRACE_MS = 800;
+const SEEK_COOLDOWN_MS = 1500;
+const WAITING_DEBOUNCE_MS = 250;
+
 /**
  * Master-follower multi-channel synchronization engine:
  * - Ticks ONLY while actively playing (stops RAF/rVFC immediately on pause/detach).
- * - Uses a buffering watchdog so a stalled peer cannot freeze playback permanently.
+ * - Guards against startup/mid-seek oscillation with grace window & per-channel seek cooldown.
+ * - Debounces transient `waiting` events before pausing peers, with a stall watchdog.
  * - Preloads at most 1 metadata-only standby element to avoid saturating HTTP/1.1's 6-socket pool.
  */
 export class MultiCamSyncController {
@@ -53,6 +58,9 @@ export class MultiCamSyncController {
   private rafId: number | null = null;
   private rvfcId: number | null = null;
   private waitingSet = new Set<CameraChannel>();
+  private waitingDebounceTimers = new Map<CameraChannel, ReturnType<typeof setTimeout>>();
+  private lastSeekAtMs = new Map<CameraChannel, number>();
+  private playStartedAtMs = 0;
   private stallTimer: ReturnType<typeof setTimeout> | null = null;
   private shouldBePlaying = false;
   private preloadedKey: number | null = null;
@@ -98,12 +106,27 @@ export class MultiCamSyncController {
     }
   }
 
+  private clearWaitingDebounce(ch?: CameraChannel): void {
+    if (ch !== undefined) {
+      const t = this.waitingDebounceTimers.get(ch);
+      if (t !== undefined) {
+        clearTimeout(t);
+        this.waitingDebounceTimers.delete(ch);
+      }
+      return;
+    }
+    for (const t of this.waitingDebounceTimers.values()) clearTimeout(t);
+    this.waitingDebounceTimers.clear();
+  }
+
   detach(): void {
     this.cancelTicks();
     this.clearStallTimer();
+    this.clearWaitingDebounce();
     for (const fn of this.cleanupFns) fn();
     this.cleanupFns = [];
     this.waitingSet.clear();
+    this.lastSeekAtMs.clear();
     this.master = null;
     this.followers = [];
   }
@@ -122,8 +145,11 @@ export class MultiCamSyncController {
 
   async playAll(): Promise<void> {
     this.shouldBePlaying = true;
+    this.playStartedAtMs = Date.now();
     this.waitingSet.clear();
+    this.clearWaitingDebounce();
     this.clearStallTimer();
+    this.lastSeekAtMs.clear();
     const all = this.master ? [this.master, ...this.followers] : [];
     await Promise.allSettled(all.map((s) => s.video.play()));
     this.scheduleTick();
@@ -133,13 +159,16 @@ export class MultiCamSyncController {
     this.shouldBePlaying = false;
     this.cancelTicks();
     this.clearStallTimer();
+    this.clearWaitingDebounce();
     this.waitingSet.clear();
+    this.lastSeekAtMs.clear();
     if (this.master) this.master.video.pause();
     for (const f of this.followers) f.video.pause();
   }
 
   seekAll(timeSec: number): void {
     const t = Math.max(0, timeSec);
+    this.lastSeekAtMs.clear();
     if (this.master) this.master.video.currentTime = t;
     for (const f of this.followers) {
       f.video.currentTime = t;
@@ -149,13 +178,24 @@ export class MultiCamSyncController {
 
   syncOnce(): void {
     if (!this.master) return;
-    const masterTime = this.master.video.currentTime;
+    const m = this.master.video;
+    if (m.paused || m.seeking || m.readyState < 3) return;
+    const masterTime = m.currentTime;
+    const now = Date.now();
+    const inStartupGrace = this.playStartedAtMs > 0 && now - this.playStartedAtMs < STARTUP_GRACE_MS;
+
     for (const f of this.followers) {
-      if (f.video.readyState < 1) continue;
+      if (f.video.seeking || f.video.readyState < 2) continue;
       const corr = computeDriftCorrection(masterTime, f.video.currentTime, this.baseRate);
       if (corr.action === 'seek' && corr.targetTime !== undefined) {
-        f.video.currentTime = corr.targetTime;
-        f.video.playbackRate = corr.rate;
+        const lastSeek = this.lastSeekAtMs.get(f.channel) ?? 0;
+        if (inStartupGrace || (lastSeek > 0 && now - lastSeek < SEEK_COOLDOWN_MS)) {
+          f.video.playbackRate = Number((this.baseRate * (corr.drift > 0 ? 0.92 : 1.08)).toFixed(4));
+        } else {
+          this.lastSeekAtMs.set(f.channel, now);
+          f.video.currentTime = corr.targetTime;
+          f.video.playbackRate = corr.rate;
+        }
       } else if (corr.action === 'rate') {
         f.video.playbackRate = corr.rate;
       } else if (f.video.playbackRate !== this.baseRate) {
@@ -188,23 +228,40 @@ export class MultiCamSyncController {
     return this.rafId !== null || this.rvfcId !== null;
   }
 
+  private findSlot(ch: CameraChannel): VideoSlotHandle | undefined {
+    if (this.master?.channel === ch) return this.master;
+    return this.followers.find((f) => f.channel === ch);
+  }
+
   private handleWaiting(ch: CameraChannel): void {
     if (!this.shouldBePlaying) return;
-    this.waitingSet.add(ch);
-    if (this.master && !this.master.video.paused) {
-      this.master.video.pause();
-      for (const f of this.followers) f.video.pause();
-    }
-    this.clearStallTimer();
-    this.stallTimer = setTimeout(() => {
-      if (this.waitingSet.size > 0 && this.shouldBePlaying) {
-        this.waitingSet.clear();
-        void this.playAll();
+    const slot = this.findSlot(ch);
+    if (!slot || slot.video.seeking) return;
+    if (this.waitingSet.has(ch) || this.waitingDebounceTimers.has(ch)) return;
+
+    const timer = setTimeout(() => {
+      this.waitingDebounceTimers.delete(ch);
+      if (!this.shouldBePlaying) return;
+      const cur = this.findSlot(ch);
+      if (!cur || cur.video.seeking || cur.video.readyState >= 3) return;
+      this.waitingSet.add(ch);
+      if (this.master && !this.master.video.paused) {
+        this.master.video.pause();
+        for (const f of this.followers) f.video.pause();
       }
-    }, 2500);
+      this.clearStallTimer();
+      this.stallTimer = setTimeout(() => {
+        if (this.waitingSet.size > 0 && this.shouldBePlaying) {
+          this.waitingSet.clear();
+          void this.playAll();
+        }
+      }, 2500);
+    }, WAITING_DEBOUNCE_MS);
+    this.waitingDebounceTimers.set(ch, timer);
   }
 
   private handleReady(ch: CameraChannel): void {
+    this.clearWaitingDebounce(ch);
     this.waitingSet.delete(ch);
     if (this.waitingSet.size === 0) {
       this.clearStallTimer();

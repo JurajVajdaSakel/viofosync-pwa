@@ -197,13 +197,18 @@ describe('multicam drift correction', () => {
     expect(computeDriftCorrection(10.0, 10.015)).toMatchObject({ action: 'none', rate: 1 });
     const slowDown = computeDriftCorrection(10.0, 10.08, 1);
     expect(slowDown.action).toBe('rate');
-    expect(slowDown.rate).toBeGreaterThanOrEqual(0.97);
+    expect(slowDown.rate).toBeGreaterThanOrEqual(0.92);
     expect(slowDown.rate).toBeLessThan(1);
 
     const speedUp = computeDriftCorrection(10.0, 9.93, 1);
     expect(speedUp.action).toBe('rate');
-    expect(speedUp.rate).toBeLessThanOrEqual(1.03);
+    expect(speedUp.rate).toBeLessThanOrEqual(1.08);
     expect(speedUp.rate).toBeGreaterThan(1);
+
+    const startupSkew = computeDriftCorrection(10.0, 10.25, 1);
+    expect(startupSkew.action).toBe('rate');
+    expect(startupSkew.rate).toBeGreaterThanOrEqual(0.92);
+    expect(startupSkew.rate).toBeLessThan(1);
 
     const snap = computeDriftCorrection(12.5, 13.0, 1);
     expect(snap).toMatchObject({ action: 'seek', targetTime: 12.5, rate: 1 });

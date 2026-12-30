@@ -106,6 +106,8 @@ export class EditorCompositorComponent implements OnDestroy {
   private lastAttachSig = '';
   private lastCaptureKey: number | null = null;
   private lastTimeEmitMs = 0;
+  private attachTimer: ReturnType<typeof setTimeout> | null = null;
+  private cancelPendingReady: (() => void) | null = null;
 
   readonly orderedSlots = computed<ArchiveClipSlotDto[]>(() =>
     orderSlotsForSegment(this.capture(), this.activeSegment()),
@@ -124,12 +126,22 @@ export class EditorCompositorComponent implements OnDestroy {
         const keyChanged = key !== this.lastCaptureKey;
         this.lastAttachSig = sig;
         this.lastCaptureKey = key;
+        this.cancelPendingAttach();
         if (keyChanged) {
           this.lastTimeEmitMs = 0;
           this.sync.detach();
-          releaseVideoElements(this.getVideos());
+          for (const v of this.getVideos()) {
+            try {
+              v.pause();
+            } catch {
+              // Ignore detached element
+            }
+          }
         }
-        setTimeout(() => this.attachAndSeek(), 0);
+        this.attachTimer = setTimeout(() => {
+          this.attachTimer = null;
+          this.attachAndSeek();
+        }, 0);
       }
     });
     effect(() => {
@@ -142,7 +154,17 @@ export class EditorCompositorComponent implements OnDestroy {
     });
   }
 
+  private cancelPendingAttach(): void {
+    if (this.attachTimer !== null) {
+      clearTimeout(this.attachTimer);
+      this.attachTimer = null;
+    }
+    this.cancelPendingReady?.();
+    this.cancelPendingReady = null;
+  }
+
   ngOnDestroy(): void {
+    this.cancelPendingAttach();
     this.sync.detach();
     releaseVideoElements(this.getVideos());
   }
@@ -203,9 +225,15 @@ export class EditorCompositorComponent implements OnDestroy {
     const cap = this.capture();
     const targetOffset = cap ? Math.max(0, this.playheadTs() - cap.key_ts) : 0;
     const shouldPlay = this.playing();
-    restoreVideosAfterTierSwitch(videos, () => {
-      if (cap) this.sync.seekAll(targetOffset);
-      if (shouldPlay) void this.sync.playAll();
-    });
+    this.cancelPendingReady?.();
+    this.cancelPendingReady = restoreVideosAfterTierSwitch(
+      videos,
+      () => {
+        this.cancelPendingReady = null;
+        if (cap) this.sync.seekAll(targetOffset);
+        if (shouldPlay) void this.sync.playAll();
+      },
+      { minReadyState: shouldPlay ? 3 : 1, timeoutMs: 1500 },
+    );
   }
 }

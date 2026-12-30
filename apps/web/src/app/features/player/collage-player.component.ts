@@ -124,6 +124,11 @@ import {
             </div>
           }
 
+          @if (buffering()) {
+            <div class="pointer-events-none absolute top-2 right-2 z-40 rounded-md bg-slate-950/80 px-2 py-0.5 text-[11px] font-medium text-sky-300 border border-sky-400/40 shadow">
+              Buffering…
+            </div>
+          }
           @if (layout() === 'quad_map' && !soloChannel()) {
             <div class="relative min-h-[180px] bg-[var(--vs-surface)]">
               <vs-journey-map
@@ -184,6 +189,7 @@ export class CollagePlayerComponent implements OnDestroy {
   readonly isFullscreen = signal(false);
   readonly mirrors = signal<MirrorMap>(loadMirrorPrefs());
   readonly playing = signal(false);
+  readonly buffering = signal(false);
   readonly currentTime = signal(0);
   readonly rate = signal(1);
   readonly loupeOn = signal(false);
@@ -201,6 +207,8 @@ export class CollagePlayerComponent implements OnDestroy {
   private pendingAutoPlay = false;
   private handlesAttached = false;
   private disposeMediaSession: (() => void) | null = null;
+  private cancelPendingReady: (() => void) | null = null;
+  private switchTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly visibleSlots = computed(() => sortSlotsWithOverride(this.capture(), this.channelOrder()));
   readonly renderedSlots = computed(() => {
@@ -266,10 +274,21 @@ export class CollagePlayerComponent implements OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.cancelPendingStartup();
     this.disposeMediaSession?.();
     this.sync.detach();
     this.sync.clearStandby();
     releaseVideoElements(this.getVideos());
+  }
+
+  private cancelPendingStartup(): void {
+    if (this.switchTimer !== null) {
+      clearTimeout(this.switchTimer);
+      this.switchTimer = null;
+    }
+    this.cancelPendingReady?.();
+    this.cancelPendingReady = null;
+    this.buffering.set(false);
   }
 
   private getVideos(): HTMLVideoElement[] {
@@ -284,9 +303,16 @@ export class CollagePlayerComponent implements OnDestroy {
     this.handlesAttached = false;
     this.currentTime.set(0);
     if (!shouldResume) this.playing.set(false);
+    this.cancelPendingStartup();
     this.sync.detach();
     this.sync.clearStandby();
-    releaseVideoElements(this.getVideos());
+    for (const v of this.getVideos()) {
+      try {
+        v.pause();
+      } catch {
+        // Ignore detached element
+      }
+    }
     this.disposeMediaSession?.();
     this.disposeMediaSession = bindCaptureMediaSession(key, this.day(), this.primaryClipId(), {
       onPlay: () => void this.togglePlay(),
@@ -295,21 +321,30 @@ export class CollagePlayerComponent implements OnDestroy {
       onNext: () => this.endedNext.emit(),
     });
     if (key !== null) {
-      setTimeout(() => {
-        this.attachHandles();
+      this.switchTimer = setTimeout(() => {
+        this.switchTimer = null;
         if (shouldResume) this.startPlaybackWhenReady();
+        else this.attachHandles();
       }, 0);
     }
   }
 
   private startPlaybackWhenReady(): void {
+    this.cancelPendingStartup();
+    this.buffering.set(true);
     this.playing.set(true);
     this.pendingAutoPlay = false;
     const els = this.getVideos();
-    restoreVideosAfterTierSwitch(els, () => {
-      this.attachHandles();
-      void this.sync.playAll();
-    });
+    this.cancelPendingReady = restoreVideosAfterTierSwitch(
+      els,
+      () => {
+        this.cancelPendingReady = null;
+        this.buffering.set(false);
+        this.attachHandles();
+        void this.sync.playAll();
+      },
+      { minReadyState: 3, timeoutMs: 1500 },
+    );
   }
 
   private attachHandles(): void {
@@ -327,12 +362,19 @@ export class CollagePlayerComponent implements OnDestroy {
   private preservePositionAcrossTierSwitch(): void {
     const savedTime = this.currentTime();
     const wasPlaying = this.playing();
-    setTimeout(() => {
+    this.cancelPendingStartup();
+    this.switchTimer = setTimeout(() => {
+      this.switchTimer = null;
       this.attachHandles();
-      restoreVideosAfterTierSwitch(this.getVideos(), () => {
-        this.sync.seekAll(savedTime);
-        if (wasPlaying) void this.sync.playAll();
-      });
+      this.cancelPendingReady = restoreVideosAfterTierSwitch(
+        this.getVideos(),
+        () => {
+          this.cancelPendingReady = null;
+          this.sync.seekAll(savedTime);
+          if (wasPlaying) void this.sync.playAll();
+        },
+        { minReadyState: wasPlaying ? 3 : 1, timeoutMs: 2000 },
+      );
     }, 0);
   }
 
@@ -429,6 +471,7 @@ export class CollagePlayerComponent implements OnDestroy {
 
   pausePlayback(): void {
     this.pendingAutoPlay = false;
+    this.cancelPendingStartup();
     this.sync.pauseAll();
     this.playing.set(false);
   }
