@@ -77,6 +77,9 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       { key: 'storage_pct', name: 'Storage Used', template: '{{ value_json.storage_pct }}', unit: '%' },
       { key: 'dashcam_online', name: 'Dashcam Online', template: '{{ value_json.dashcam_online }}' },
       { key: 'sync_state', name: 'Sync State', template: '{{ value_json.state }}' },
+      { key: 'battery_voltage', name: 'Battery Voltage', template: '{{ value_json.camera_voltage_v }}', unit: 'V', deviceClass: 'voltage' },
+      { key: 'acc_connected', name: 'Hardwire ACC Connected', template: '{{ value_json.camera_acc_connected }}' },
+      { key: 'ssd_free_bytes', name: 'SSD Free Space', template: '{{ value_json.camera_ssd_free_bytes }}', unit: 'B', deviceClass: 'data_size' },
     ];
     const items: Array<{ topic: string; payload: Record<string, unknown> }> = sensors.map((s) => ({
       topic: `${prefix}/sensor/${node}_${s.key}/config`,
@@ -113,7 +116,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
   }
 
   private onHubStatusChanged(st: SyncStatusPayload): void {
-    const key = `${st.dashcam_online}|${st.state}|${st.pending_count}|${st.last_cycle_at}`;
+    const key = `${st.dashcam_online}|${st.state}|${st.pending_count}|${st.last_cycle_at}|${st.camera_voltage_v ?? ''}|${st.camera_acc_connected ?? ''}|${st.camera_ssd_free_bytes ?? ''}`;
     if (key === this.lastPublishedKey) return;
     this.lastPublishedKey = key;
     if (this.client?.connected) {
@@ -219,6 +222,9 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
         dashcam_online: Boolean(this.hub.lastState.dashcam_online),
         storage_pct: usage.used_pct,
         state: this.hub.lastState.state,
+        camera_voltage_v: this.hub.lastState.camera_voltage_v ?? null,
+        camera_acc_connected: this.hub.lastState.camera_acc_connected ?? null,
+        camera_ssd_free_bytes: this.hub.lastState.camera_ssd_free_bytes ?? null,
       }),
       { retain: true, qos: snap.MQTT_QOS },
     );

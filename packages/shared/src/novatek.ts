@@ -13,14 +13,37 @@ export const DESTRUCTIVE_CMDS: Record<number, string> = {
 };
 
 export const CMD_RECORD_STATE = 2001;
+export const CMD_MOVIE_LIVEVIEW_START = 2015;
+export const CMD_MOVIE_RECORDING_TIME = 2016;
+export const CMD_MOVIE_REC_TRIGGER_RAWENC = 2017;
+export const CMD_MOVIE_GET_LIVEVIEW_FMT = 2019;
+export const CMD_MODECHANGE = 3001;
+export const CMD_SET_DATE = 3005;
+export const CMD_SET_TIME = 3006;
 export const CMD_SYSTEM_INFO = 3012;
 export const CMD_QUERY_CUR_STATUS = 3014;
 export const CMD_FILE_LIST = 3015;
+export const CMD_HEARTBEAT = 3016;
 export const CMD_DISK_FREE_SPACE = 3017;
 export const CMD_GET_CARD_STATUS = 3024;
+export const CMD_CHANGE_VIDEO_SOURCE_LEGACY = 3028;
+export const CMD_THUMB = 4001;
+export const CMD_SCREEN = 4002;
 export const CMD_DELETE_ONE_FILE = 4003;
 export const CMD_GET_GPS_INFO = 8058;
+export const CMD_CHANGE_VIDEO_SOURCE = 8202;
+export const CMD_WATERMARK_PLATE_NUMBER = 8218;
+export const CMD_WATERMARK_CUSTOM = 8219;
+export const CMD_GET_PLATE_NUMBER = 8228;
+export const CMD_WATERMARK_CUSTOM_TXT = 8229;
+export const CMD_SET_HDR_TIME = 8251;
+export const CMD_GET_HDR_TIME = 8252;
 export const CMD_GET_SENSOR_NUMBER = 8260;
+export const CMD_GET_SSD_FREE_SPACE = 9326;
+export const CMD_GET_FILE_BY_FOLDER = 9327;
+export const CMD_GET_FILE_LIST_BY_PAGE = 9328;
+export const CMD_GET_CURRENT_VOLTAGE = 9344;
+export const CMD_GET_ACC_CONNECT_STATUS = 9345;
 export const CMD_PARKING_GEOFENCING = 9350;
 export const CMD_PARKING_GEOFENCING_ALT = 9355;
 
@@ -47,6 +70,12 @@ export const MULTI_LENS_CMDS: ReadonlySet<number> = new Set([9342]);
 
 export function isDestructiveCmd(cmd: number): boolean {
   return Object.prototype.hasOwnProperty.call(DESTRUCTIVE_CMDS, cmd);
+}
+
+export function modelSupportsCmd(model: string, cmd: number): boolean {
+  const entry = COMMAND_MAP.models[model]?.commands;
+  if (!entry) return false;
+  return Object.prototype.hasOwnProperty.call(entry, String(cmd));
 }
 
 /**

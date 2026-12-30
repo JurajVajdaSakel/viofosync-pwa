@@ -1,6 +1,6 @@
-import { Controller, Get, Inject, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
-import { SessionGuard } from '../auth/auth.guards.js';
+import { CsrfGuard, SessionGuard } from '../auth/auth.guards.js';
 import { ViewfinderService } from './viewfinder.service.js';
 
 @Controller('api/camera/viewfinder')
@@ -14,12 +14,12 @@ export class ViewfinderController {
   }
 
   @Get('stream.mp4')
-  stream(
+  async stream(
     @Query('path') streamPath: string | undefined,
     @Query('transcode') transcode: string | undefined,
     @Res() reply: FastifyReply,
   ) {
-    const { proc, cleanup } = this.viewfinder.openStream(streamPath, transcode === '1' || transcode === 'true');
+    const { proc, cleanup } = await this.viewfinder.openStream(streamPath, transcode === '1' || transcode === 'true');
     reply.header('Content-Type', 'video/mp4');
     reply.header('Cache-Control', 'no-store');
     reply.raw.once('close', cleanup);
@@ -33,5 +33,17 @@ export class ViewfinderController {
     reply.header('Content-Type', 'image/jpeg');
     reply.header('Cache-Control', 'no-store');
     return reply.send(jpg);
+  }
+
+  @Post('snapshot')
+  @UseGuards(CsrfGuard)
+  snapshot() {
+    return this.viewfinder.takeSnapshot();
+  }
+
+  @Post('source')
+  @UseGuards(CsrfGuard)
+  switchSource(@Body() body: { value?: number }) {
+    return this.viewfinder.switchVideoSource(Number(body?.value));
   }
 }

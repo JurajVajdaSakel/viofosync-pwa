@@ -7,6 +7,7 @@ import {
   OnDestroy,
   OnInit,
   ViewChild,
+  computed,
   effect,
   inject,
   signal,
@@ -18,7 +19,9 @@ import type {
   CameraCatalogDto,
   CameraGeofenceDto,
   CameraGpsDto,
+  CameraHdrScheduleDto,
   CameraInfoDto,
+  CameraWatermarksDto,
 } from '@viofosync/shared';
 import { apiErrorMsg } from '../../core/format';
 import { buildMapStyle, circlePolygonGeoJson, type GeoJsonFeatureCollection } from '../../core/map-style';
@@ -29,6 +32,7 @@ import {
   CameraInfoCardsComponent,
   CameraSettingsCatalogComponent,
 } from './camera-telemetry-catalog.component';
+import { CameraControlsPanelComponent } from './camera-controls-panel.component';
 import { CameraViewfinderComponent } from './camera-viewfinder.component';
 import { VehicleProfilesComponent } from './vehicle-profiles.component';
 
@@ -59,6 +63,7 @@ function syncGeofenceMapLayer(map: MapLibreMap, zones: CameraGeofenceDto['zones'
     VsTooltipDirective,
     VehicleProfilesComponent,
     CameraViewfinderComponent,
+    CameraControlsPanelComponent,
     CameraInfoCardsComponent,
     CameraGpsPanelComponent,
     CameraSettingsCatalogComponent,
@@ -88,6 +93,13 @@ function syncGeofenceMapLayer(map: MapLibreMap, zones: CameraGeofenceDto['zones'
       <vs-vehicle-profiles (activeChanged)="loadAll()" />
       <vs-camera-viewfinder />
       <vs-camera-info-cards [info]="info()" />
+      <vs-camera-controls-panel
+        [info]="info()"
+        [recording]="recordingState()"
+        [hdrSchedule]="hdrSchedule()"
+        [watermarks]="watermarks()"
+        (changed)="loadAll()"
+      />
 
       <div class="grid lg:grid-cols-12 gap-4">
         <div class="lg:col-span-5">
@@ -148,6 +160,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   private readonly theme = inject(ThemeService);
 
   @ViewChild('geoMap') mapRef?: ElementRef<HTMLDivElement>;
+  @ViewChild(CameraViewfinderComponent) viewfinder?: CameraViewfinderComponent;
   private map: MapLibreMap | null = null;
   private lastStyleKey = '';
 
@@ -157,6 +170,9 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   readonly catalog = signal<CameraCatalogDto | null>(null);
   readonly gps = signal<CameraGpsDto | null>(null);
   readonly geofence = signal<CameraGeofenceDto | null>(null);
+  readonly hdrSchedule = signal<CameraHdrScheduleDto | null>(null);
+  readonly watermarks = signal<CameraWatermarksDto | null>(null);
+  readonly recordingState = computed(() => this.catalog()?.recording ?? null);
   captureRadiusByZone: Record<number, number> = { 1: 50, 2: 50, 3: 50 };
 
   constructor() {
@@ -208,19 +224,35 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
           catalog: CameraCatalogDto;
           gps: CameraGpsDto;
           geofence: CameraGeofenceDto;
+          hdr_schedule?: CameraHdrScheduleDto;
+          watermarks?: CameraWatermarksDto;
         }>('/api/camera/overview'),
       );
-      this.info.set(ov.info);
-      this.catalog.set(ov.catalog);
-      this.gps.set(ov.gps);
-      this.geofence.set(ov.geofence);
-      this.seedZoneRadii(ov.geofence);
-      this.renderZones();
+      this.applyOverview(ov);
     } catch (err: unknown) {
       this.error.set(apiErrorMsg(err, 'Camera unreachable or not configured'));
     } finally {
       this.loading.set(false);
     }
+  }
+
+  private applyOverview(ov: {
+    info: CameraInfoDto;
+    catalog: CameraCatalogDto;
+    gps: CameraGpsDto;
+    geofence: CameraGeofenceDto;
+    hdr_schedule?: CameraHdrScheduleDto;
+    watermarks?: CameraWatermarksDto;
+  }): void {
+    this.info.set(ov.info);
+    this.catalog.set(ov.catalog);
+    this.gps.set(ov.gps);
+    this.geofence.set(ov.geofence);
+    this.hdrSchedule.set(ov.hdr_schedule ?? null);
+    this.watermarks.set(ov.watermarks ?? null);
+    this.seedZoneRadii(ov.geofence);
+    this.renderZones();
+    void this.viewfinder?.loadStatus();
   }
 
   private seedZoneRadii(gf: CameraGeofenceDto | null): void {

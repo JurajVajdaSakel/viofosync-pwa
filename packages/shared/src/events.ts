@@ -11,6 +11,9 @@ export interface SyncStatusPayload {
   source: 'primary' | 'alternative' | null;
   dashcam_online: boolean | null;
   dashcam_address: string | null;
+  camera_voltage_v?: number | null;
+  camera_acc_connected?: boolean | null;
+  camera_ssd_free_bytes?: number | null;
   last_cycle_at: number | null;
   next_cycle_at: number | null;
   pending_count: number;

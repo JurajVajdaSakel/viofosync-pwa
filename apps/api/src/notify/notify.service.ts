@@ -11,7 +11,7 @@ import {
 } from './vapid-push.js';
 import { formatWebhookRequest } from './webhook-formatter.js';
 
-export type NotifyEventKind = 'ro_synced' | 'anomaly_detected' | 'export_done' | 'disk_critical' | 'test';
+export type NotifyEventKind = 'ro_synced' | 'anomaly_detected' | 'export_done' | 'disk_critical' | 'low_voltage' | 'test';
 
 const VAPID_KV_KEY = 'vapid_keys';
 

@@ -83,3 +83,13 @@ jobs:
             REVISION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Prune old GHCR image versions
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: viofosync-pwa
+          package-type: container
+          min-versions-to-keep: 10
+          ignore-versions: '^(latest|edge|v?[0-9]+\.[0-9]+\.[0-9]+)$'

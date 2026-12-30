@@ -55,6 +55,10 @@ export interface CameraInfoDto {
   firmware: string | null;
   firmware_parts: { version: string; date: string | null; extra: string[] } | null;
   free_space_bytes: number | null;
+  ssd_free_space_bytes?: number | null;
+  voltage_v?: number | null;
+  acc_connected?: boolean | null;
+  recording_elapsed_s?: number | null;
   card_status: number | null;
   card_status_label: string | null;
   sensors: {
@@ -186,7 +190,41 @@ export interface MqttStatusDto {
 export interface ProbeResultDto {
   ok: boolean;
   latency_ms?: number;
+  novatek_ok?: boolean;
   error?: string;
+}
+
+export interface ViewfinderStatusDto {
+  available: boolean;
+  ffmpeg_available: boolean;
+  host: string | null;
+  rtsp_path: string;
+  discovered: boolean;
+  video_source_cmd: number | null;
+  video_source_current: number | null;
+  video_source_options: Array<{ index: number; value: string }>;
+}
+
+export interface CameraHdrScheduleDto {
+  supported: boolean;
+  start: string | null;
+  end: string | null;
+}
+
+export interface CameraWatermarksDto {
+  supported: boolean;
+  plate_supported: boolean;
+  custom_supported: boolean;
+  plate: string | null;
+  custom: string | null;
+}
+
+export interface ClockSyncResultDto {
+  ok: boolean;
+  date: string;
+  time: string;
+  date_status: string | null;
+  time_status: string | null;
 }
 
 export type { LocationPlace };

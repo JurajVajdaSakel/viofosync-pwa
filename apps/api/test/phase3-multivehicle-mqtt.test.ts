@@ -222,6 +222,9 @@ describe('Phase 3: multi-vehicle round-robin sync, per-vehicle retention, MQTT &
     const availTopic = s.mqtt.availabilityTopic();
     const btn = payloads.find((p) => p.topic === 'homeassistant/button/garage_sync_now/config');
     expect(btn).toBeDefined();
+    expect(payloads.find((p) => p.topic === 'homeassistant/sensor/garage_battery_voltage/config')?.payload.device_class).toBe('voltage');
+    expect(payloads.find((p) => p.topic === 'homeassistant/sensor/garage_acc_connected/config')).toBeDefined();
+    expect(payloads.find((p) => p.topic === 'homeassistant/sensor/garage_ssd_free_bytes/config')?.payload.device_class).toBe('data_size');
     expect(btn!.payload.command_topic).toBe('homeassistant/button/garage_sync_now/set');
     expect(btn!.payload.availability_topic).toBe(availTopic);
     for (const item of payloads) {
@@ -301,6 +304,78 @@ describe('Phase 3: multi-vehicle round-robin sync, per-vehicle retention, MQTT &
     expect(s.queue.listPage({ driving: false, parking: true, ro: false }).items.map((i) => i.filename)).toEqual(['2026_0315_090100_0002F.MP4']);
     expect(s.queue.listPage({ driving: true, parking: false, ro: false }).items.map((i) => i.filename)).toEqual(['2026_0315_090000_0001F.MP4']);
     expect(s.queue.listPage({ driving: false, parking: false, ro: false }).total).toBe(0);
+
+    s.db.onModuleDestroy();
+  });
+
+  it('publishes camera telemetry on sync and fires low_voltage alert with cooldown', async () => {
+    let voltage = '11.4';
+    const srv = http.createServer((req, res) => {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const cmd = u.searchParams.get('cmd');
+      if (cmd === '3012') {
+        res.writeHead(200, { 'content-type': 'text/xml' });
+        res.end('<Function><String>A329S_V1.0_20260101</String></Function>');
+        return;
+      }
+      if (cmd === '9344') {
+        res.writeHead(200, { 'content-type': 'text/xml' });
+        res.end(`<Function><Status>0</Status><Value>${voltage}</Value></Function>`);
+        return;
+      }
+      if (cmd === '9345') {
+        res.writeHead(200, { 'content-type': 'text/xml' });
+        res.end('<Function><Status>0</Status><Value>1</Value></Function>');
+        return;
+      }
+      if (cmd === '9326') {
+        res.writeHead(200, { 'content-type': 'text/xml' });
+        res.end('<Function><Status>0</Status><Value>128000000</Value></Function>');
+        return;
+      }
+      if (cmd === '3014') {
+        res.writeHead(200, { 'content-type': 'text/xml' });
+        res.end('<Function><Cmd>2001</Cmd><Status>0</Status></Function>');
+        return;
+      }
+      if (u.pathname === '/DCIM/Movie') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    servers.push(srv);
+    const port = (srv.address() as AddressInfo).port;
+
+    const s = makeStack({ ADDRESS: `127.0.0.1:${port}`, LOW_VOLTAGE_ALERT_V: 11.8 });
+    const events: string[] = [];
+    const notifySpy = {
+      notifyEvent: async (ev: string) => {
+        events.push(ev);
+        return { webhook_sent: false, push_sent: 0 };
+      },
+    };
+    (s.worker as unknown as { notify: typeof notifySpy }).notify = notifySpy;
+
+    await s.worker.runCycle();
+    expect(s.hub.lastState.camera_voltage_v).toBe(11.4);
+    expect(s.hub.lastState.camera_acc_connected).toBe(true);
+    expect(s.hub.lastState.camera_ssd_free_bytes).toBe(128000000);
+    expect(events).toEqual(['low_voltage']);
+
+    // Second cycle while still low must respect cooldown
+    await s.worker.runCycle();
+    expect(events).toEqual(['low_voltage']);
+
+    // Recover by >= 0.3V resets cooldown, then dip again re-alerts
+    voltage = '12.5';
+    await s.worker.runCycle();
+    voltage = '11.5';
+    await s.worker.runCycle();
+    expect(events).toEqual(['low_voltage', 'low_voltage']);
 
     s.db.onModuleDestroy();
   });

@@ -49,8 +49,9 @@ viofosync/
 1. **Zero Python, Single Language**: Shared TypeScript DTOs, WS event unions, camera registry (`F`/`R`/`T`/`I`), and `EditorProject` AST across API & PWA.
 2. **No Separate `nginx` Container**: Fastify streams `206 Partial Content` directly via kernel `sendfile` and destroys the read stream on `reply.raw.on('close')`, fixing Safari range storms natively.
 3. **5–10× Faster Binary & SQLite I/O**: Persistent `better-sqlite3` WAL connection + V8 `Buffer`/`DataView` MP4 `moov`/`gps ` scanning.
-4. **Coordinated Dashcam Access**: A single `CameraConnectionCoordinator` enforces the Novatek ~3-socket limit (max 1 control call OR up to 3 `RangeReader` triage reads) and handles Primary → Alternative failover across *all* endpoints.
+4. **Coordinated Dashcam Access**: A single `CameraConnectionCoordinator` enforces the Novatek ~3-socket limit (max 1 control call OR up to 3 `RangeReader` triage reads), interlocks opt-in SSD storage switching (`cmd=9327`) against active downloads, and handles Primary → Alternative failover (with fast `cmd=3016` heartbeat probing) across *all* endpoints.
 5. **100% Offline-Safe Angular 22 PWA**: Locally bundled Tailwind CSS v4, custom `vs-*` UI components, Lucide icons, and MapLibre GL JS (zero `unpkg.com` dependencies) with NGSW caching for instant mobile/desktop launch even on an in-car hotspot.
+6. **Hardware Telemetry & Direct Camera Controls**: Conditional reporting (zero fabricated defaults) for vehicle battery voltage (`9344`, with MQTT HA discovery + low-voltage cooldown alerts), hardwire ACC status (`9345`), external SSD free space (`9326`), active clip elapsed timer (`2016`), paginated file listing (`9328` with fallback), on-demand remote clip thumbnails (`4001`/`4002` with JPEG magic validation & circuit breaker), smart RTSP viewfinder (`2019` discovery, `2015` lifecycle, `8202`/`3028` lens switching, `2017` snapshots), recording toggle (`2001`), clock sync (`3005`/`3006` + optional 12h no-GPS-fix auto-sync), Auto-HDR schedule (`8251`/`8252`), and ASCII-sanitized watermarks (`8218`/`8228`, `8219`/`8229`).
 
 ---
 

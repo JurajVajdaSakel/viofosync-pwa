@@ -68,6 +68,7 @@ async function runChecks(port, configDir) {
     body: loginBody,
   });
   assert(rLogin.status === 200 || rLogin.status === 201, `login returned ${rLogin.status}`);
+  const csrf = JSON.parse(rLogin.body).csrf;
   const setCookie = rLogin.headers['set-cookie'];
   const cookie = Array.isArray(setCookie) ? setCookie[0].split(';')[0] : String(setCookie ?? '').split(';')[0];
 
@@ -76,6 +77,29 @@ async function runChecks(port, configDir) {
   const cam = JSON.parse(rCam.body);
   assert(cam.model === 'A329S', `expected mock model A329S, got ${cam.model}`);
   assert(cam.camera_tag === 'F+R+T', `expected mock camera_tag F+R+T, got ${cam.camera_tag}`);
+
+  const rOv = await httpReq(port, '/api/camera/overview', { headers: { cookie } });
+  assert(rOv.status === 200, `GET /api/camera/overview returned ${rOv.status}`);
+  const ov = JSON.parse(rOv.body);
+  assert(ov.info.voltage_v === 12.6, `expected mock voltage_v 12.6, got ${ov.info.voltage_v}`);
+  assert(ov.info.acc_connected === true, `expected mock acc_connected true, got ${ov.info.acc_connected}`);
+  assert(ov.info.ssd_free_space_bytes === 256000000000, `unexpected mock ssd_free_space_bytes ${ov.info.ssd_free_space_bytes}`);
+  assert(ov.hdr_schedule?.supported === true, 'expected mock hdr_schedule.supported true');
+  assert(ov.watermarks?.supported === true, 'expected mock watermarks.supported true');
+
+  const rVf = await httpReq(port, '/api/camera/viewfinder/status', { headers: { cookie } });
+  assert(rVf.status === 200, `GET /api/camera/viewfinder/status returned ${rVf.status}`);
+  const vf = JSON.parse(rVf.body);
+  assert(vf.discovered === true && vf.rtsp_path === 'xxxx.mov', `unexpected viewfinder status: ${rVf.body}`);
+
+  const postHeaders = { cookie, 'x-csrf-token': csrf, 'Content-Type': 'application/json', 'Content-Length': '2' };
+  const rClk = await httpReq(port, '/api/camera/clock/sync', { method: 'POST', headers: postHeaders, body: '{}' });
+  assert(rClk.status === 200 || rClk.status === 201, `POST /api/camera/clock/sync returned ${rClk.status}`);
+  assert(JSON.parse(rClk.body).ok === true, 'expected clock sync ok=true');
+
+  const rSnap = await httpReq(port, '/api/camera/snapshot', { method: 'POST', headers: postHeaders, body: '{}' });
+  assert(rSnap.status === 200 || rSnap.status === 201, `POST /api/camera/snapshot returned ${rSnap.status}`);
+  assert(JSON.parse(rSnap.body).ok === true, 'expected snapshot ok=true');
 
   const rShareSpa = await httpReq(port, '/s/nonexistent');
   assert(rShareSpa.status === 200 && String(rShareSpa.headers['content-type'] ?? '').includes('text/html'), 'bad /s/:token SPA response');

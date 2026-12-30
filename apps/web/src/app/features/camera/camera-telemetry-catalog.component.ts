@@ -33,6 +33,40 @@ import { VsTagComponent, VsTooltipDirective } from '../../shared/ui';
             tooltip="Current status of the dashcam SD card"
           />
         </div>
+        @if (ssdFreeSpace() !== null) {
+          <div class="vs-card p-3">
+            <div class="text-xs text-[var(--vs-muted)]">SSD Free Space</div>
+            <div class="text-lg font-semibold mt-0.5">{{ formatBytes(ssdFreeSpace()) }}</div>
+          </div>
+        }
+        @if (voltageText(); as vt) {
+          <div class="vs-card p-3">
+            <div class="text-xs text-[var(--vs-muted)]">Vehicle Voltage</div>
+            <div class="flex items-center gap-2 mt-0.5">
+              <span class="text-lg font-semibold tabular-nums">{{ vt }}</span>
+              @if (voltageBadge(); as vb) {
+                <vs-tag [severity]="vb.severity" [value]="vb.label" [tooltip]="vb.tip" />
+              }
+            </div>
+          </div>
+        }
+        @if (powerBadge(); as pb) {
+          <div class="vs-card p-3">
+            <div class="text-xs text-[var(--vs-muted)]">Power Source</div>
+            <vs-tag
+              class="mt-1"
+              [severity]="pb.severity"
+              [value]="pb.label"
+              tooltip="Whether a hardwire kit ACC signal is detected"
+            />
+          </div>
+        }
+        @if (elapsedText(); as et) {
+          <div class="vs-card p-3">
+            <div class="text-xs text-[var(--vs-muted)]">Active Clip Timer</div>
+            <div class="text-lg font-semibold mt-0.5 tabular-nums">{{ et }}</div>
+          </div>
+        }
       </div>
     }
   `,
@@ -47,6 +81,30 @@ export class CameraInfoCardsComponent {
   readonly cardTagSeverity = computed<'success' | 'danger'>(() =>
     this.info()?.card_status === 1 ? 'success' : 'danger',
   );
+  readonly ssdFreeSpace = computed(() => this.info()?.ssd_free_space_bytes ?? null);
+  readonly voltageText = computed(() => {
+    const v = this.info()?.voltage_v;
+    return v !== null && v !== undefined ? `${v.toFixed(2)} V` : null;
+  });
+  readonly voltageBadge = computed<{ severity: 'danger' | 'warn'; label: string; tip: string } | null>(() => {
+    const v = this.info()?.voltage_v;
+    if (v === null || v === undefined) return null;
+    if (v < 11.8) return { severity: 'danger', label: 'Low', tip: 'Battery voltage is below 11.8 V' };
+    if (v < 12.2) return { severity: 'warn', label: 'Caution', tip: 'Battery voltage is below 12.2 V' };
+    return null;
+  });
+  readonly powerBadge = computed<{ severity: 'success' | 'secondary'; label: string } | null>(() => {
+    const acc = this.info()?.acc_connected;
+    if (acc === null || acc === undefined) return null;
+    return acc ? { severity: 'success', label: 'Hardwired (ACC)' } : { severity: 'secondary', label: 'USB Power' };
+  });
+  readonly elapsedText = computed(() => {
+    const sec = this.info()?.recording_elapsed_s;
+    if (!sec || sec <= 0) return null;
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${m}:${String(s).padStart(2, '0')}`;
+  });
 }
 
 @Component({

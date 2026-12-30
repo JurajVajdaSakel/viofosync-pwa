@@ -9,6 +9,7 @@ const DEFAULT_STATUS_MAP = {
   2005: 0, // HDR off
   2007: 1, // motion detection
   3007: 0, // parking mode off
+  8202: 0, // video source: front camera
   9001: 1, // GPS on
   9007: 0, // bitrate standard
   9211: 1, // voice notification
@@ -88,9 +89,15 @@ function handleGeofenceCmd(params, zones) {
   return formatGeofenceXml(zones);
 }
 
-function handleFileListXml(sdDir) {
+const MINIMAL_JPEG = Buffer.from(
+  '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=',
+  'base64',
+);
+
+function handleFileListXml(sdDir, start, end) {
   const files = scanSdFiles(sdDir);
-  const items = files
+  const sliced = start !== undefined && end !== undefined ? files.slice(start, end + 1) : files;
+  const items = sliced
     .map(
       (f) =>
         `<ALLFile><File><NAME>${f.name}</NAME><FPATH>${f.fpath}</FPATH><SIZE>${f.size}</SIZE><TIMECODE>0</TIMECODE><TIME>2026/03/16 09:15:00</TIME><ATTR>${f.attr}</ATTR></File></ALLFile>`,
@@ -99,30 +106,99 @@ function handleFileListXml(sdDir) {
   return `<?xml version="1.0" encoding="UTF-8" ?>\n<LIST>${items}</LIST>`;
 }
 
-function handleCmd(params, state) {
-  const cmd = Number(params.get('cmd'));
-  if (cmd === 3012) return cmdReply(3012, '<String>VIOFO_A329S_V1.2_20260301</String>');
-  if (cmd === 3017) return cmdReply(3017, '<Value>68719476736</Value>');
-  if (cmd === 3024) return cmdReply(3024, '<Value>1</Value>');
-  if (cmd === 8260) {
-    return cmdReply(
+function handlePagedFileList(params, state) {
+  const action = params.get('str');
+  if (action === 'querry') {
+    const count = scanSdFiles(state.sdDir).length;
+    return cmdReply(9328, `<Value>${count}</Value>`);
+  }
+  if (action === 'list') {
+    const start = Number(params.get('start') ?? 0);
+    const end = Number(params.get('end') ?? 99);
+    return handleFileListXml(state.sdDir, start, end);
+  }
+  return handleFileListXml(state.sdDir);
+}
+
+function findMockFileByStr(sdDir, rawStr) {
+  const norm = String(rawStr ?? '').replace(/\\/g, '/').toUpperCase();
+  return scanSdFiles(sdDir).find((f) => f.fpath.replace(/\\/g, '/').toUpperCase() === norm || norm.endsWith(f.name.toUpperCase()));
+}
+
+const SIMPLE_CMD_HANDLERS = {
+  3012: () => cmdReply(3012, '<String>VIOFO_A329S_V1.2_20260301</String>'),
+  3016: () => cmdReply(3016, ''),
+  3017: () => cmdReply(3017, '<Value>68719476736</Value>'),
+  3024: () => cmdReply(3024, '<Value>1</Value>'),
+  2015: () => cmdReply(2015, ''),
+  2016: (_params, state) => cmdReply(2016, `<Value>${state.status[2001] === 1 ? 42 : 0}</Value>`),
+  2017: () => cmdReply(2017, ''),
+  2019: () => cmdReply(2019, '<MovieLiveViewLink>rtsp://127.0.0.1/xxxx.mov</MovieLiveViewLink>'),
+  9326: () => cmdReply(9326, '<Value>256000000000</Value>'),
+  9327: (params, state) => {
+    state.storageTarget = Number(params.get('par') ?? 0);
+    return cmdReply(9327, `<Value>${state.storageTarget}</Value>`);
+  },
+  9328: (params, state) => handlePagedFileList(params, state),
+  3001: (params, state) => {
+    state.mode = Number(params.get('par') ?? 1);
+    return cmdReply(3001, '');
+  },
+  3005: (params, state) => {
+    state.clockDate = params.get('str') ?? state.clockDate;
+    return cmdReply(3005, '');
+  },
+  3006: (params, state) => {
+    state.clockTime = params.get('str') ?? state.clockTime;
+    return cmdReply(3006, '');
+  },
+  8218: (params, state) => {
+    state.plate = params.get('str') ?? '';
+    return cmdReply(8218, '');
+  },
+  8219: (params, state) => {
+    state.customText = params.get('str') ?? '';
+    return cmdReply(8219, '');
+  },
+  8228: (_params, state) => cmdReply(8228, `<String>${state.plate}</String>`),
+  8229: (_params, state) => cmdReply(8229, `<String>${state.customText}</String>`),
+  8251: (params, state) => {
+    const raw = params.get('str') ?? '';
+    const [start, end] = raw.split('-');
+    if (start && end) {
+      state.hdrStart = start;
+      state.hdrEnd = end;
+    }
+    return cmdReply(8251, '');
+  },
+  8252: (_params, state) => cmdReply(8252, `<Start>${state.hdrStart}</Start><End>${state.hdrEnd}</End>`),
+  9344: (_params, state) => cmdReply(9344, `<Value>${state.voltageV}</Value>`),
+  9345: (_params, state) => cmdReply(9345, `<Value>${state.accConnected ? 1 : 0}</Value>`),
+  8260: () =>
+    cmdReply(
       8260,
       '<FrontSensor>IMX678</FrontSensor><RearSensor>IMX675</RearSensor><TelephotoSensor>IMX675</TelephotoSensor><Total>3</Total>',
-    );
-  }
-  if (cmd === 3014) {
+    ),
+  3014: (_params, state) => {
     const pairs = Object.entries(state.status)
       .map(([k, v]) => `<Cmd>${k}</Cmd><Status>${v}</Status>`)
       .join('');
     return xmlWrap(pairs);
-  }
-  if (cmd === 8058) {
+  },
+  8058: () => {
     const sats = SATELLITES.map(([num, snr]) => `<SAT><SatNum>${num}</SatNum><SNR>${snr}</SNR></SAT>`).join('');
     const ts = Math.floor(Date.now() / 1000);
     return cmdReply(8058, `<lat>43.6532</lat><lng>-79.3832</lng><alt>94</alt><spd>42</spd><timestamp>${ts}</timestamp>${sats}`);
-  }
-  if (cmd === 9350 || cmd === 9355) return handleGeofenceCmd(params, state.zones);
-  if (cmd === 3015) return handleFileListXml(state.sdDir);
+  },
+  9350: (params, state) => handleGeofenceCmd(params, state.zones),
+  9355: (params, state) => handleGeofenceCmd(params, state.zones),
+  3015: (_params, state) => handleFileListXml(state.sdDir),
+};
+
+function handleCmd(params, state) {
+  const cmd = Number(params.get('cmd'));
+  const handler = SIMPLE_CMD_HANDLERS[cmd];
+  if (handler) return handler(params, state);
 
   if (params.has('par') && Number.isFinite(cmd)) {
     state.status[cmd] = Number(params.get('par'));
@@ -180,11 +256,33 @@ export async function startMockNovatekServer({ port = 9191, host = '127.0.0.1', 
     sdDir,
     status: { ...DEFAULT_STATUS_MAP },
     zones: DEFAULT_ZONES.map((z) => ({ ...z })),
+    voltageV: 12.6,
+    accConnected: true,
+    mode: 1,
+    storageTarget: 0,
+    clockDate: '2026-03-16',
+    clockTime: '09:15:00',
+    plate: 'VIOFO123',
+    customText: 'DEMO CAM',
+    hdrStart: '18:00:00',
+    hdrEnd: '07:00:00',
   };
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', `http://${host}:${port}`);
     if (url.searchParams.has('cmd')) {
+      const cmdNum = Number(url.searchParams.get('cmd'));
+      if (cmdNum === 4001 || cmdNum === 4002) {
+        const match = findMockFileByStr(sdDir, url.searchParams.get('str'));
+        if (match) {
+          res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': String(MINIMAL_JPEG.length) });
+          res.end(MINIMAL_JPEG);
+        } else {
+          res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' });
+          res.end(xmlWrap(`<Cmd>${cmdNum}</Cmd><Status>-1</Status>`));
+        }
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' });
       res.end(handleCmd(url.searchParams, state));
       return;

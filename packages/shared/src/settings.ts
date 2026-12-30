@@ -6,6 +6,8 @@ export const SYNC_SCOPES = ['everything', 'no_parking', 'ro_only', 'nothing'] as
 export type SyncScope = (typeof SYNC_SCOPES)[number];
 
 export const GROUPING_OPTIONS = ['none', 'daily', 'weekly', 'monthly', 'yearly'] as const;
+export const LISTING_MODE_OPTIONS = ['auto', 'html', 'paged', 'xml'] as const;
+export type ListingMode = (typeof LISTING_MODE_OPTIONS)[number];
 export const ENCODER_OPTIONS = ['auto', 'software', 'videotoolbox', 'nvenc', 'qsv', 'vaapi'] as const;
 export const PIP_POSITION_OPTIONS = ['top_right', 'top_left', 'bottom_right', 'bottom_left'] as const;
 export const DISTANCE_UNIT_OPTIONS = ['km', 'miles'] as const;
@@ -89,6 +91,9 @@ export const SettingsSchema = z
       }),
     GROUPING: z.enum(GROUPING_OPTIONS).default('daily'),
     HTML: z.boolean().default(true),
+    LISTING_MODE: z.enum(LISTING_MODE_OPTIONS).default('auto'),
+    SYNC_SSD_ENABLED: z.boolean().default(false),
+    AUTO_SYNC_CAMERA_CLOCK: z.boolean().default(false),
     GPS_EXTRACT: z.boolean().default(true),
     DERIVE_THUMBS_EAGER: z.boolean().default(true),
     DERIVE_FILMSTRIPS_EAGER: z.boolean().default(false),
@@ -151,6 +156,7 @@ export const SettingsSchema = z
       .default('viofosync'),
     MQTT_DISCOVERY_ENABLED: z.boolean().default(true),
     MQTT_QOS: z.union([z.literal(0), z.literal(1), z.literal(2)]).default(1),
+    LOW_VOLTAGE_ALERT_V: z.number().min(0).max(30).default(0),
     WEBHOOK_URL: z.string().default(''),
     WEBHOOK_EVENTS: z.array(z.string()).default([]),
   })
@@ -180,6 +186,9 @@ export const EDITABLE_KEYS: readonly (keyof SettingsConfig)[] = [
   'INSTANCE_NAME',
   'GROUPING',
   'HTML',
+  'LISTING_MODE',
+  'SYNC_SSD_ENABLED',
+  'AUTO_SYNC_CAMERA_CLOCK',
   'GPS_EXTRACT',
   'DERIVE_THUMBS_EAGER',
   'DERIVE_FILMSTRIPS_EAGER',
@@ -221,6 +230,7 @@ export const EDITABLE_KEYS: readonly (keyof SettingsConfig)[] = [
   'MQTT_NODE_ID',
   'MQTT_DISCOVERY_ENABLED',
   'MQTT_QOS',
+  'LOW_VOLTAGE_ALERT_V',
   'WEBHOOK_URL',
   'WEBHOOK_EVENTS',
 ] as const;

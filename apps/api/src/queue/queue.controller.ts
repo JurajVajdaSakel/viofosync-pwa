@@ -1,3 +1,6 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   BadRequestException,
   Body,
@@ -5,12 +8,15 @@ import {
   ForbiddenException,
   Get,
   Inject,
+  NotFoundException,
   Optional,
   Param,
   Post,
   Query,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
 import type { CameraVehicleDto, SyncScope } from '@viofosync/shared';
 import { SYNC_SCOPES } from '@viofosync/shared';
 import { CsrfGuard, SessionGuard } from '../auth/auth.guards.js';
@@ -75,6 +81,61 @@ export class QueueController {
       scope,
       otherScope,
     });
+  }
+
+  @Get('queue/remote-thumb')
+  async remoteThumb(@Query('filename') filename: string | undefined, @Res() reply: FastifyReply) {
+    const clean = filename?.trim();
+    if (!clean) throw new BadRequestException('filename is required');
+    const row = this.db.sqlite
+      .prepare('SELECT filename, source_dir, recorded_at, camera_id FROM download_queue WHERE filename = ?')
+      .get(clean) as { filename: string; source_dir: string; recorded_at: number | null; camera_id: number | null } | undefined;
+    if (!row) throw new NotFoundException('Queue item not found');
+
+    const cacheDir = path.join(this.settings.recordingsDir, '.thumbs', 'remote');
+    const digest = crypto.createHash('sha256').update(`${row.filename}:${row.source_dir}`).digest('hex');
+    const cachePath = path.join(cacheDir, `${digest}.jpg`);
+    if (fs.existsSync(cachePath)) {
+      reply.header('Content-Type', 'image/jpeg');
+      reply.header('Cache-Control', 'private, max-age=3600');
+      return reply.send(fs.readFileSync(cachePath));
+    }
+
+    const snap = this.settings.get();
+    const veh = row.camera_id ? this.cameras?.list().find((v) => v.id === row.camera_id) : undefined;
+    const vehCandidates = veh ? this.coordinator.orderCandidates(veh.address_primary, veh.address_fallback) : [];
+    const candidates =
+      vehCandidates.length > 0
+        ? vehCandidates
+        : this.coordinator.orderCandidates(
+            snap.ADDRESS,
+            snap.ADDRESS_FALLBACK,
+            this.hub.lastState.dashcam_online ? this.hub.lastState.dashcam_address : null,
+          );
+    if (candidates.length === 0) throw new NotFoundException('Remote thumbnail unavailable');
+
+    let jpg: Buffer | null = null;
+    try {
+      const res = await this.coordinator.withFailover(candidates, (addr) =>
+        this.novatek.fetchRemoteThumbnail(addr, row.source_dir),
+      );
+      jpg = res.result;
+    } catch {
+      jpg = null;
+    }
+    if (!jpg) throw new NotFoundException('Remote thumbnail unavailable');
+
+    try {
+      fs.mkdirSync(cacheDir, { recursive: true });
+      const partPath = `${cachePath}.part`;
+      fs.writeFileSync(partPath, jpg);
+      fs.renameSync(partPath, cachePath);
+    } catch {
+      // Non-fatal: still return the fetched JPEG
+    }
+    reply.header('Content-Type', 'image/jpeg');
+    reply.header('Cache-Control', 'private, max-age=3600');
+    return reply.send(jpg);
   }
 
   @Get('queue/days')

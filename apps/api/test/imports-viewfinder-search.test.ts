@@ -16,6 +16,8 @@ import { HubService } from '../src/hub/hub.service.js';
 import { ImportsController } from '../src/imports/imports.controller.js';
 import { LogsService } from '../src/logs/logs.service.js';
 import { DeriveService } from '../src/media/derive.service.js';
+import { parseLiveViewRtspPath } from '../src/novatek/novatek-parsers.js';
+import { NovatekService } from '../src/novatek/novatek.service.js';
 import { ViewfinderService } from '../src/novatek/viewfinder.service.js';
 import { QueueService } from '../src/queue/queue.service.js';
 import { StorageService } from '../src/storage/storage.service.js';
@@ -50,7 +52,8 @@ function makeStack(cfgExtra: Record<string, unknown> = {}) {
   const queue = new QueueService(db, settings, hub);
   const imports = new ImportsController(settings, queue, storage, archive);
   const coord = new CameraConnectionCoordinator();
-  const viewfinder = new ViewfinderService(settings, coord, hub);
+  const novatek = new NovatekService(coord);
+  const viewfinder = new ViewfinderService(settings, coord, hub, novatek);
   const search = new ArchiveSearchService(archive, settings, geocode, db);
   return { cfgDir, recDir, settings, db, archive, storage, queue, imports, viewfinder, search };
 }
@@ -99,7 +102,7 @@ describe('Phase 6: ImportsController, ViewfinderService & ArchiveSearchService c
     s.db.onModuleDestroy();
   });
 
-  it('validates RTSP paths, formats IPv4/IPv6/port-stripped URLs, and returns status', () => {
+  it('validates RTSP paths, formats IPv4/IPv6/port-stripped URLs, and returns status', async () => {
     const s = makeStack();
     expect(s.viewfinder.validateRtspPath('xxxx.mov')).toBe('xxxx.mov');
     expect(() => s.viewfinder.validateRtspPath('../etc/passwd')).toThrow();
@@ -110,11 +113,72 @@ describe('Phase 6: ImportsController, ViewfinderService & ArchiveSearchService c
     expect(buildUrl('::1', 'xxxx.mov')).toBe('rtsp://[::1]/xxxx.mov');
     expect(buildUrl('[fe80::1]:80', 'live/0')).toBe('rtsp://[fe80::1]/live/0');
 
-    const st = s.viewfinder.getStatus('xxxx.mov');
+    const st = await s.viewfinder.getStatus('xxxx.mov');
     expect(st.rtsp_path).toBe('xxxx.mov');
     expect(st.host).toBe('192.168.1.254');
 
     s.db.onModuleDestroy();
+  });
+
+  it('discovers RTSP path via cmd=2019, toggles cmd=2015, snaps cmd=2017, and switches cmd=8202', async () => {
+    const http = await import('node:http');
+    const seen: string[] = [];
+    let activeSrc = 0;
+    const srv = http.createServer((req, res) => {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const cmd = u.searchParams.get('cmd') ?? '';
+      seen.push(`${cmd}:${u.searchParams.get('par') ?? ''}`);
+      res.writeHead(200, { 'content-type': 'text/xml' });
+      if (cmd === '2019') {
+        res.end('<Function><Status>0</Status><MovieLiveViewLink>rtsp://127.0.0.1/live/front.mov</MovieLiveViewLink></Function>');
+      } else if (cmd === '3012') {
+        res.end('<Function><String>A329S_V1.0_20260101</String></Function>');
+      } else if (cmd === '3014') {
+        res.end(`<Function><Cmd>2001</Cmd><Status>0</Status><Cmd>8202</Cmd><Status>${activeSrc}</Status></Function>`);
+      } else if (cmd === '8202') {
+        activeSrc = Number(u.searchParams.get('par') ?? 0);
+        res.end('<Function><Status>0</Status></Function>');
+      } else {
+        res.end('<Function><Status>0</Status></Function>');
+      }
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    try {
+      const port = (srv.address() as { port: number }).port;
+      const s = makeStack({ ADDRESS: `127.0.0.1:${port}` });
+
+      expect(parseLiveViewRtspPath({ Status: '0', MovieLiveViewLink: 'rtsp://192.168.1.254/live/0.mov' })).toBe('live/0.mov');
+      expect(parseLiveViewRtspPath({ Status: '0', String: 'xxxx.mov' })).toBe('xxxx.mov');
+      expect(parseLiveViewRtspPath({ Status: '0', String: '../secret' })).toBeNull();
+      expect(parseLiveViewRtspPath({ Status: '-1', MovieLiveViewLink: 'rtsp://192.168.1.254/xxxx.mov' })).toBeNull();
+
+      const st = await s.viewfinder.getStatus();
+      expect(st.rtsp_path).toBe('live/front.mov');
+      expect(st.discovered).toBe(true);
+      expect(st.video_source_cmd).toBe(8202);
+      expect(st.video_source_current).toBe(0);
+      expect(st.video_source_options.length).toBeGreaterThan(0);
+
+      const snap = await s.viewfinder.takeSnapshot();
+      expect(snap.ok).toBe(true);
+      expect(seen).toContain('2017:');
+
+      const sw = await s.viewfinder.switchVideoSource(1);
+      expect(sw.ok).toBe(true);
+      expect(sw.applied_index).toBe(1);
+      expect(seen).toContain('8202:1');
+
+      const started = await (s.viewfinder as unknown as { novatek: NovatekService }).novatek.setLiveViewActive(`127.0.0.1:${port}`, true);
+      const stopped = await (s.viewfinder as unknown as { novatek: NovatekService }).novatek.setLiveViewActive(`127.0.0.1:${port}`, false);
+      expect(started).toBe(true);
+      expect(stopped).toBe(true);
+      expect(seen).toContain('2015:1');
+      expect(seen).toContain('2015:0');
+
+      s.db.onModuleDestroy();
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
   });
 
   it('searches archive by filename, location label, date range, kind, anomaly, and minSpeedKmh', () => {

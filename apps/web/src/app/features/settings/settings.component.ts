@@ -48,6 +48,17 @@ function defaultSettingsForm(): SettingsConfig {
   return SettingsSchema.parse({});
 }
 
+function formatProbeStatus(res: ProbeResultDto): string {
+  if (!res.ok) return res.error ?? 'Unreachable';
+  const note =
+    res.novatek_ok === true
+      ? ' · Novatek heartbeat OK'
+      : res.novatek_ok === false
+        ? ' · TCP open, heartbeat did not answer'
+        : '';
+  return `Reachable in ${res.latency_ms} ms${note}`;
+}
+
 function syncLocationMapLayer(map: MapLibreMap, locs: LocationPlace[], flyToFirst: boolean): void {
   const fc: GeoJsonFeatureCollection = {
     type: 'FeatureCollection',
@@ -179,10 +190,26 @@ type SettingsTabId = 'connections' | 'locations' | 'storage' | 'preferences' | '
                 <input type="number" [(ngModel)]="form.MAX_DOWNLOAD_ATTEMPTS" min="1" max="20" class="vs-input" />
               </label>
             </div>
-            <div class="flex flex-wrap gap-5 pt-1">
+            <div class="flex flex-wrap items-center gap-5 pt-1">
+              <label class="flex items-center gap-2">
+                <span class="text-[var(--vs-muted)]">Listing Mode</span>
+                <select [(ngModel)]="form.LISTING_MODE" class="vs-select" aria-label="Listing mode" vsTooltip="Auto uses paged cmd=9328 when HTML is off on supported models">
+                  @for (o of listingModeOptions; track o.value) {
+                    <option [value]="o.value">{{ o.label }}</option>
+                  }
+                </select>
+              </label>
               <label class="flex items-center gap-2">
                 <vs-toggle [(checked)]="form.HTML" ariaLabel="Use HTML directory listing" />
                 <span>Use HTML directory listing</span>
+              </label>
+              <label class="flex items-center gap-2" vsTooltip="Opt-in: switches camera to Playback mode (briefly pauses active recording) to sync external SSD footage via cmd=9327">
+                <vs-toggle [(checked)]="form.SYNC_SSD_ENABLED" ariaLabel="Sync external SSD" />
+                <span>Sync external SSD (pauses rec briefly)</span>
+              </label>
+              <label class="flex items-center gap-2" vsTooltip="Sync camera date/time from server clock once every 12h when camera has no GPS fix">
+                <vs-toggle [(checked)]="form.AUTO_SYNC_CAMERA_CLOCK" ariaLabel="Auto-sync camera clock" />
+                <span>Auto-sync camera clock (no GPS fix)</span>
               </label>
               <label class="flex items-center gap-2" vsTooltip="Caution: permanently deletes verified clips from the camera SD card after download">
                 <vs-toggle [(checked)]="form.DELETE_AFTER_DOWNLOAD" ariaLabel="Delete after download" />
@@ -318,6 +345,10 @@ type SettingsTabId = 'connections' | 'locations' | 'storage' | 'preferences' | '
             <label class="flex flex-col gap-1">
               <span class="text-[var(--vs-muted)]">Brake Anomaly Threshold (g)</span>
               <input type="number" [(ngModel)]="form.ANOMALY_BRAKE_G" min="-2" max="-0.1" step="0.05" class="vs-input" />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="text-[var(--vs-muted)]">Low Voltage Alert (V, 0=off)</span>
+              <input type="number" [(ngModel)]="form.LOW_VOLTAGE_ALERT_V" min="0" max="30" step="0.1" class="vs-input" vsTooltip="Alert when camera reports vehicle voltage at or below this threshold (0 disables)" />
             </label>
             <label class="flex flex-col gap-1 sm:col-span-2">
               <span class="text-[var(--vs-muted)]">Nominatim Email</span>
@@ -505,6 +536,12 @@ export class SettingsComponent implements OnInit, AfterViewInit, OnDestroy {
     { label: 'Kilometres', value: 'km' },
     { label: 'Miles', value: 'miles' },
   ];
+  readonly listingModeOptions = [
+    { label: 'Auto', value: 'auto' },
+    { label: 'HTML (fast)', value: 'html' },
+    { label: 'Paged (cmd=9328)', value: 'paged' },
+    { label: 'XML (cmd=3015)', value: 'xml' },
+  ];
 
   constructor() {
     effect(() => {
@@ -644,7 +681,7 @@ export class SettingsComponent implements OnInit, AfterViewInit, OnDestroy {
     const res = await firstValueFrom(
       this.http.post<ProbeResultDto>('/api/settings/test-dashcam', { address }),
     );
-    this.probeStatus.set(res.ok ? `Reachable in ${res.latency_ms} ms` : res.error ?? 'Unreachable');
+    this.probeStatus.set(formatProbeStatus(res));
   }
 
   addLocation(): void {

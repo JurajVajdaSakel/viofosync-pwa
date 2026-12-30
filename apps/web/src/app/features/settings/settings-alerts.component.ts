@@ -9,6 +9,7 @@ const WEBHOOK_EVENT_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
   { id: 'anomaly_detected', label: 'Hard braking / anomaly' },
   { id: 'export_done', label: 'Export finished' },
   { id: 'disk_critical', label: 'Disk nearly full' },
+  { id: 'low_voltage', label: 'Low battery voltage' },
 ];
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {

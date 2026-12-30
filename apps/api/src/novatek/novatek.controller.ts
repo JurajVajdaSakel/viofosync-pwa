@@ -130,4 +130,42 @@ export class NovatekController {
     }
     return this.run((addr) => this.novatek.captureGeofenceZone(addr, Number(zone), r, this.refs()));
   }
+
+  @Post('recording')
+  @UseGuards(CsrfGuard)
+  setRecording(@Body() body: { active?: boolean }) {
+    if (typeof body?.active !== 'boolean') {
+      throw new BadRequestException('active boolean is required');
+    }
+    return this.run((addr) => this.novatek.setRecording(addr, body.active!));
+  }
+
+  @Post('snapshot')
+  @UseGuards(CsrfGuard)
+  snapshot() {
+    return this.run((addr) => this.novatek.triggerSnapshot(addr));
+  }
+
+  @Post('clock/sync')
+  @UseGuards(CsrfGuard)
+  syncClock() {
+    return this.run((addr) => this.novatek.syncClock(addr));
+  }
+
+  @Post('hdr-schedule')
+  @UseGuards(CsrfGuard)
+  setHdrSchedule(@Body() body: { start?: string; end?: string }) {
+    if (!body?.start || !body?.end) {
+      throw new BadRequestException('start and end times are required');
+    }
+    return this.run((addr) => this.novatek.setHdrSchedule(addr, body.start!, body.end!));
+  }
+
+  @Post('watermarks')
+  @UseGuards(CsrfGuard)
+  setWatermarks(@Body() body: { plate?: string; custom?: string }) {
+    return this.run((addr) =>
+      this.novatek.setWatermarks(addr, { plate: body?.plate, custom: body?.custom }),
+    );
+  }
 }

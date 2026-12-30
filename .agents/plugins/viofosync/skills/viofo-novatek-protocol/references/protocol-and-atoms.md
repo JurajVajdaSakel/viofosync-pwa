@@ -3,14 +3,37 @@
 ## Safe Read-Only Commands (`?custom=1&cmd=<id>`)
 | Cmd | Name | Response | Notes |
 | --- | --- | --- | --- |
+| `2016` | `CMD_MOVIE_RECORDING_TIME` | `<Value>` seconds | Elapsed seconds in active loop recording segment |
+| `2019` | `CMD_MOVIE_GET_LIVEVIEW_FMT` | `<MovieLiveViewLink>` / `<String>` | Auto-discovers RTSP stream path (validated before passing to FFmpeg) |
 | `3012` | `CMD_SYSTEM_INFO` | `<String>` firmware string | Longest match against `command_map.json` model keys (`A329S` beats `A329`) |
 | `3014` | `CMD_QUERY_CUR_STATUS` | Repeated `<Cmd>N</Cmd><Status>V</Status>` | Pair `2001` is record state (`1`=recording, `0`=stopped) |
 | `3015` | XML file listing | `<File><NAME/FPATH/SIZE/TIMECODE/TIME/ATTR>` | `ATTR == 33` means read-only (`RO/`); slower than HTML scraping |
+| `3016` | `CMD_HEARTBEAT` | `<Status>0</Status>` | Fast reachability probe for multi-address failover & test-dashcam |
 | `3017` | `CMD_DISK_FREE_SPACE` | `<Value>` bytes | Free space on SD card |
 | `3024` | `CMD_GET_CARD_STATUS` | `<Value>` `0=removed`, `1=inserted`, `2=locked` | Display warning when `!= 1` |
+| `4001` / `4002` | `CMD_THUMB` / `CMD_SCREEN` | Raw JPEG bytes | Requires uppercase `A:\DCIM\...` path; validate `FF D8 FF` magic, cache & negative-cache with per-host circuit breaker |
 | `8058` | `CMD_GET_GPS_INFO` | `<lat>/<lng>/<alt>/<spd>/<timestamp>` + `<SAT>` | Unsigned magnitude on some firmware — restore signs via saved reference locations |
+| `8228` / `8229` | `CMD_GET_PLATE_NUMBER` / `CMD_WATERMARK_CUSTOM_TXT` | `<String>` | Current license-plate and custom watermark strings |
+| `8252` | `CMD_GET_HDR_TIME` | `<Start>`, `<End>` (`HH:MM:SS`) | Auto-HDR schedule readback |
 | `8260` | `CMD_GET_SENSOR_NUMBER` | `FrontSensor`, `RearSensor`, `InteriorSensor`, `TelephotoSensor`/`TeleSensor`, `Total` | Maps to `F+R+I+T` tags in `command_map.json` |
+| `9326` | `CMD_GET_SSD_FREE_SPACE` | `<Value>` bytes | External USB-C SSD free space (A329 series) |
+| `9328` | `CMD_GET_FILE_LIST_BY_PAGE` | `str=querry` (`<Value>` count) / `str=list&start=S&end=E` | Exact sizes & timestamps without `3015` timeouts; falls back to HTML/`3015` if unsupported |
+| `9344` | `CMD_GET_CURRENT_VOLTAGE` | `<Value>` / `<String>` | Normalize volts / deci-volts (`100..360`) / millivolts (`5000..36000`); valid range `5.0..36.0 V` |
+| `9345` | `CMD_GET_ACC_CONNECT_STATUS` | `<Value>` `1=hardwired`, `0=USB` | Hardwire kit ACC detection |
 | `9350` | `CMD_PARKING_GEOFENCING` | `<Zone1..3>`, `<GPS1..3>lat,lon,radius` | `9355` on S330/S340; supports `str=on|off&zone=0..2` and `str=update&zone=0..2&range=20..500` |
+
+## Safe Action & String Control Commands
+| Cmd | Name | Parameters | Safety Notes |
+| --- | --- | --- | --- |
+| `2001` | `CMD_RECORD` | `par=1\|0` | Explicit Start/Stop Recording; verify via `3014` |
+| `2015` | `CMD_MOVIE_LIVEVIEW_START` | `par=1\|0` | Best-effort start on viewfinder open, stop on close |
+| `2017` | `CMD_MOVIE_REC_TRIGGER_RAWENC` | none | Trigger still snapshot onto camera SD card |
+| `3001` | `CMD_MODECHANGE` | `par=0\|1\|2` | Only use Playback (`2`) for opt-in SSD pass (`SYNC_SSD_ENABLED`); restore Movie (`1`) & recording in `finally` |
+| `3005` / `3006` | `CMD_SET_DATE` / `CMD_SET_TIME` | `str=YYYY-MM-DD` (fallback `YY-MM-DD`), `HH:mm:ss` | Optional 12h auto-sync when no GPS fix |
+| `8202` / `3028` | `CMD_CHANGE_VIDEO_SOURCE` | `par=<index>` | Preview lens/PiP source switching inside viewfinder |
+| `8218` / `8219` | `CMD_WATERMARK_PLATE_NUMBER` / `CMD_WATERMARK_CUSTOM` | `str=<ascii>` | Printable ASCII only; reject XML special chars (`< > & " '`) |
+| `8251` | `CMD_SET_HDR_TIME` | `str=HH:MM:SS-HH:MM:SS` | Validate range and read back via `8252` |
+| `9327` | `CMD_GET_FILE_BY_FOLDER` | `par=0` (SD) / `par=1` (SSD) | Strictly opt-in & interlocked via `withStorageSwitchLock` (refused while downloads active) |
 
 ## HTML Directory Listing (Fast Mode)
 - Paths: `/DCIM/Movie`, `/DCIM/Movie/Parking`, `/DCIM/Movie/RO`

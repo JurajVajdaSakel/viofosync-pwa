@@ -55,6 +55,8 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
   private unsubSyncTrigger: (() => void) | null = null;
   private running = false;
   private stopped = false;
+  private readonly lastVoltageAlertAt = new Map<string, number>();
+  private readonly lastClockSyncByAddr = new Map<string, number>();
 
   constructor(
     @Inject(SettingsService) private readonly settings: SettingsService,
@@ -470,18 +472,121 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     this.hub.setSyncError({ kind: null, message: msg, at: Math.floor(Date.now() / 1000) });
   }
 
+  private checkLowVoltageAlert(target: SyncTarget, voltageV: number | null | undefined, threshold: number): void {
+    if (threshold <= 0 || voltageV === null || voltageV === undefined) return;
+    const alertKey = target.id !== null ? `cam:${target.id}` : 'default';
+    if (voltageV >= threshold + 0.3) {
+      this.lastVoltageAlertAt.delete(alertKey);
+      return;
+    }
+    if (voltageV > threshold) return;
+    const nowMs = Date.now();
+    if (nowMs - (this.lastVoltageAlertAt.get(alertKey) ?? 0) < 30 * 60_000) return;
+    this.lastVoltageAlertAt.set(alertKey, nowMs);
+    void this.notify.notifyEvent(
+      'low_voltage',
+      'Low Vehicle Battery Voltage',
+      `${target.name} reported ${voltageV.toFixed(2)}V (alert threshold ${threshold.toFixed(2)}V).`,
+    );
+  }
+
+  private async maybeRefreshTelemetry(
+    address: string,
+    target: SyncTarget,
+    snap: SettingsSnapshot,
+  ): Promise<{ ssd_free_space_bytes?: number | null } | null> {
+    try {
+      const info = await this.novatek.readInfo(address);
+      this.hub.updateStatus({
+        camera_voltage_v: info.voltage_v ?? null,
+        camera_acc_connected: info.acc_connected ?? null,
+        camera_ssd_free_bytes: info.ssd_free_space_bytes ?? null,
+      });
+      this.checkLowVoltageAlert(target, info.voltage_v, snap.LOW_VOLTAGE_ALERT_V);
+      return info;
+    } catch {
+      // Non-fatal: telemetry queries must never fail a sync cycle
+      return null;
+    }
+  }
+
+  private async maybeAutoSyncClock(address: string, snap: SettingsSnapshot): Promise<void> {
+    if (!snap.AUTO_SYNC_CAMERA_CLOCK) return;
+    const nowMs = Date.now();
+    const last = this.lastClockSyncByAddr.get(address) ?? 0;
+    if (nowMs - last < 12 * 3_600_000) return;
+    try {
+      const gps = await this.novatek.readGps(address);
+      if (gps.supported && gps.fix) return;
+      const res = await this.novatek.syncClock(address);
+      if (res.ok) {
+        this.lastClockSyncByAddr.set(address, nowMs);
+        this.logs.info('sync_worker', `Synced clock on ${address} to ${res.date} ${res.time}`);
+      }
+    } catch {
+      // Non-fatal: clock sync must never break a sync cycle
+    }
+  }
+
+  private async maybeSyncSsd(
+    address: string,
+    source: 'primary' | 'alternative',
+    target: SyncTarget,
+    snap: SettingsSnapshot,
+    now: number,
+  ): Promise<void> {
+    const mode = snap.LISTING_MODE === 'html' ? 'paged' : snap.LISTING_MODE;
+    try {
+      await this.novatek.withStorageSource(address, 'ssd', async () => {
+        const ssdRecordings = await this.novatek.listRecordings(address, {
+          useHtml: false,
+          mode,
+          timeoutMs: snap.TIMEOUT * 1000,
+        });
+        if (ssdRecordings.length === 0) return;
+        const newestSsdTs = this.enqueueRemoteRecordings(ssdRecordings, now, target.id);
+        await this.processPendingItems(address, source, newestSsdTs, target, snap, now);
+      });
+    } catch (err) {
+      this.logs.warn(
+        'sync_worker',
+        `SSD sync pass skipped: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  private async prioritizeReachableCandidate(candidates: string[], timeoutMs: number): Promise<string[]> {
+    if (candidates.length <= 1) return candidates;
+    try {
+      const { address, result } = await this.coordinator.withFailover(candidates, (addr) =>
+        this.novatek.ping(addr, Math.min(3_000, timeoutMs)),
+      );
+      if (result.ok) {
+        return this.coordinator.orderCandidates(candidates[0], candidates[1], address);
+      }
+    } catch {
+      // Fall back to regular failover order if heartbeat cmd=3016 is unsupported or unreachable
+    }
+    return candidates;
+  }
+
   private async syncOneVehicle(
     target: SyncTarget,
     snap: SettingsSnapshot,
     multiVehicle: boolean,
   ): Promise<{ reachable: true; address: string; source: 'primary' | 'alternative' } | { reachable: false }> {
-    const candidates = this.coordinator.orderCandidates(target.address_primary, target.address_fallback);
-    if (candidates.length === 0) return { reachable: false };
+    const rawCandidates = this.coordinator.orderCandidates(target.address_primary, target.address_fallback);
+    if (rawCandidates.length === 0) return { reachable: false };
+    const candidates = await this.prioritizeReachableCandidate(rawCandidates, snap.TIMEOUT * 1000);
     const prefix = multiVehicle ? `[${target.name}] ` : '';
     this.hub.updateStatus({ running: true, state: 'listing', phase: `${prefix}Connecting to dashcam` });
     try {
       const { address, result: recordings } = await this.coordinator.withFailover(candidates, (addr) =>
-        this.novatek.listRecordings(addr, { useHtml: snap.HTML, timeoutMs: snap.TIMEOUT * 1000 }),
+        this.novatek.listRecordings(addr, {
+          useHtml: snap.HTML,
+          mode: snap.LISTING_MODE,
+          timeoutMs: snap.TIMEOUT * 1000,
+        }),
       );
       const source: 'primary' | 'alternative' = address === target.address_primary ? 'primary' : 'alternative';
       this.hub.updateStatus({
@@ -494,6 +599,11 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
       const now = Math.floor(Date.now() / 1000);
       const newestTs = this.enqueueRemoteRecordings(recordings, now, target.id);
       await this.processPendingItems(address, source, newestTs, target, snap, now);
+      const info = await this.maybeRefreshTelemetry(address, target, snap);
+      await this.maybeAutoSyncClock(address, snap);
+      if (snap.SYNC_SSD_ENABLED && info?.ssd_free_space_bytes !== null && info?.ssd_free_space_bytes !== undefined) {
+        await this.maybeSyncSsd(address, source, target, snap, now);
+      }
       return { reachable: true, address, source };
     } catch (err) {
       if (err instanceof CameraUnreachableError) {

@@ -6,6 +6,7 @@ import {
   Get,
   HttpCode,
   Inject,
+  Optional,
   Post,
   Put,
   Req,
@@ -17,6 +18,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { ProbeResultDto } from '@viofosync/shared';
 import { AuthService } from '../auth/auth.service.js';
 import { CsrfGuard, SessionGuard } from '../auth/auth.guards.js';
+import { NovatekService } from '../novatek/novatek.service.js';
 import { SettingsService } from './settings.service.js';
 
 export function probeTcpAddress(address: string, timeoutMs = 3000): Promise<ProbeResultDto> {
@@ -63,6 +65,7 @@ export class SettingsController {
   constructor(
     @Inject(SettingsService) private readonly settings: SettingsService,
     @Inject(AuthService) private readonly auth: AuthService,
+    @Optional() @Inject(NovatekService) private readonly novatek?: NovatekService,
   ) {}
 
   @Get()
@@ -97,8 +100,24 @@ export class SettingsController {
 
   @Post('test-dashcam')
   @UseGuards(CsrfGuard)
-  testDashcam(@Body() body: { address?: string }): Promise<ProbeResultDto> {
-    return probeTcpAddress(body?.address ?? '');
+  async testDashcam(@Body() body: { address?: string }): Promise<ProbeResultDto> {
+    const address = body?.address ?? '';
+    const tcp = await probeTcpAddress(address);
+    if (!tcp.ok || !this.novatek) return tcp;
+    try {
+      const ping = await this.novatek.ping(address, 3_000);
+      return {
+        ok: true,
+        latency_ms: tcp.latency_ms,
+        novatek_ok: ping.ok,
+      };
+    } catch {
+      return {
+        ok: true,
+        latency_ms: tcp.latency_ms,
+        novatek_ok: false,
+      };
+    }
   }
 
   @Post('password')
