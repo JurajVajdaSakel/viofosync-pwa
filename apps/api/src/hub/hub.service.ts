@@ -8,6 +8,10 @@ import { AuthService, SESSION_COOKIE, parseCookieHeader } from '../auth/auth.ser
 @Injectable()
 export class HubService implements OnModuleDestroy {
   private readonly clients = new Set<WebSocket>();
+  private readonly alive = new WeakMap<WebSocket, boolean>();
+  private readonly statusListeners = new Set<(status: SyncStatusPayload) => void>();
+  private readonly syncTriggerListeners = new Set<() => void>();
+  private heartbeatTimer: NodeJS.Timeout | null = null;
   private wss: WebSocketServer | null = null;
 
   lastState: SyncStatusPayload = {
@@ -35,9 +39,33 @@ export class HubService implements OnModuleDestroy {
   }): void {
     if (this.wss) return;
     this.wss = new WebSocketServer({ noServer: true });
+    this.heartbeatTimer = setInterval(() => {
+      for (const ws of this.clients) {
+        if (this.alive.get(ws) === false) {
+          this.clients.delete(ws);
+          try {
+            ws.terminate();
+          } catch {
+            // Ignore
+          }
+          continue;
+        }
+        this.alive.set(ws, false);
+        try {
+          ws.ping();
+        } catch {
+          this.clients.delete(ws);
+        }
+      }
+    }, 30_000);
+    this.heartbeatTimer.unref();
+
     httpServer.on('upgrade', (req, socket, head) => {
       const url = new URL(req.url ?? '/', 'http://localhost');
-      if (url.pathname !== '/api/progress') return;
+      if (url.pathname !== '/api/progress') {
+        socket.destroy();
+        return;
+      }
 
       if (!this.isOriginAllowed(req)) {
         this.wss!.handleUpgrade(req, socket, head, (ws) => ws.close(4403, 'origin mismatch'));
@@ -53,6 +81,8 @@ export class HubService implements OnModuleDestroy {
 
       this.wss!.handleUpgrade(req, socket, head, (ws) => {
         this.clients.add(ws);
+        this.alive.set(ws, true);
+        ws.on('pong', () => this.alive.set(ws, true));
         this.sendTo(ws, { type: 'snapshot', data: this.lastState });
         ws.on('close', () => this.clients.delete(ws));
         ws.on('error', () => this.clients.delete(ws));
@@ -71,9 +101,28 @@ export class HubService implements OnModuleDestroy {
     }
   }
 
+  onStatusChange(listener: (status: SyncStatusPayload) => void): () => void {
+    this.statusListeners.add(listener);
+    return () => {
+      this.statusListeners.delete(listener);
+    };
+  }
+
+  onSyncTrigger(listener: () => void): () => void {
+    this.syncTriggerListeners.add(listener);
+    return () => {
+      this.syncTriggerListeners.delete(listener);
+    };
+  }
+
+  requestSyncTrigger(): void {
+    for (const fn of this.syncTriggerListeners) fn();
+  }
+
   updateStatus(patch: Partial<SyncStatusPayload>): void {
     this.lastState = { ...this.lastState, ...patch };
     this.broadcast({ type: 'sync_status', data: this.lastState });
+    for (const fn of this.statusListeners) fn(this.lastState);
   }
 
   /**
@@ -112,6 +161,10 @@ export class HubService implements OnModuleDestroy {
   }
 
   onModuleDestroy(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
     for (const ws of this.clients) {
       try {
         ws.close();
@@ -120,6 +173,8 @@ export class HubService implements OnModuleDestroy {
       }
     }
     this.clients.clear();
+    this.statusListeners.clear();
+    this.syncTriggerListeners.clear();
     this.wss?.close();
     this.wss = null;
   }

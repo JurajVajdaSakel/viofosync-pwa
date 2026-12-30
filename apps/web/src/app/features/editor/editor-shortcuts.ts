@@ -1,5 +1,8 @@
 export type EditorShortcutAction =
   | 'toggle_play'
+  | 'shuttle_back'
+  | 'shuttle_stop'
+  | 'shuttle_fwd'
   | 'mark_in'
   | 'mark_out'
   | 'split_segment'
@@ -24,6 +27,7 @@ interface ShortcutLegendEntry {
 
 export const EDITOR_SHORTCUT_LEGEND: readonly ShortcutLegendEntry[] = [
   { keys: 'Space', label: 'Play / pause' },
+  { keys: 'J / K / L', label: 'Shuttle slow/back · pause · play 1×/1.5×/2×' },
   { keys: 'I / O', label: 'Set In / Out trim handle at playhead' },
   { keys: 'S', label: 'Split segment at playhead' },
   { keys: 'C', label: 'Cycle main camera angle' },
@@ -38,6 +42,9 @@ export const EDITOR_SHORTCUT_LEGEND: readonly ShortcutLegendEntry[] = [
 
 const SIMPLE_KEY_MAP: Readonly<Record<string, EditorShortcutAction>> = {
   ' ': 'toggle_play',
+  j: 'shuttle_back',
+  k: 'shuttle_stop',
+  l: 'shuttle_fwd',
   i: 'mark_in',
   o: 'mark_out',
   s: 'split_segment',
@@ -83,6 +90,9 @@ export function isZoomWheel(ev: WheelEvent): boolean {
 
 export interface EditorShortcutContext {
   togglePlay(): void;
+  shuttleBack(): void;
+  shuttleStop(): void;
+  shuttleForward(): void;
   markIn(): void;
   markOut(): void;
   splitAtPlayhead(): void;
@@ -98,6 +108,9 @@ export interface EditorShortcutContext {
 export function runEditorShortcut(action: EditorShortcutAction, ctx: EditorShortcutContext): void {
   const table: Record<EditorShortcutAction, () => void> = {
     toggle_play: () => ctx.togglePlay(),
+    shuttle_back: () => ctx.shuttleBack(),
+    shuttle_stop: () => ctx.shuttleStop(),
+    shuttle_fwd: () => ctx.shuttleForward(),
     mark_in: () => ctx.markIn(),
     mark_out: () => ctx.markOut(),
     split_segment: () => ctx.splitAtPlayhead(),

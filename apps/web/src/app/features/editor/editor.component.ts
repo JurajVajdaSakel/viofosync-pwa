@@ -81,6 +81,7 @@ import { EditorTimelineComponent } from './editor-timeline.component';
             [journeys]="dayDetail()?.journeys ?? []"
             [playheadTs]="playheadTs()"
             [playing]="playing()"
+            [rate]="playbackRate()"
             (timeChanged)="onCompositorTime($event)"
             (ended)="onCaptureEnded()"
             (blurBoxUpdated)="updateBlurBox($event)"
@@ -146,11 +147,13 @@ import { EditorTimelineComponent } from './editor-timeline.component';
           [playheadTs]="playheadTs()"
           [playing]="playing()"
           [zoom]="zoom()"
+          [rate]="playbackRate()"
           (togglePlay)="togglePlay()"
           (stepFrame)="stepSeconds($event / 30)"
           (splitRequested)="splitAtPlayhead()"
           (helpRequested)="helpOpen.set(true)"
           (zoomChange)="zoom.set($event)"
+          (rateChange)="playbackRate.set($event)"
           (seekRequested)="seekTo($event)"
           (segmentSelected)="selectedSegmentId.set($event)"
           (trimChanged)="applyTrim($event.inTs, $event.outTs)"
@@ -188,6 +191,7 @@ export class EditorComponent implements OnInit, OnDestroy {
   readonly saving = signal(false);
   readonly loadingDay = signal(false);
   readonly playing = signal(false);
+  readonly playbackRate = signal(1);
   readonly zoom = signal(1);
   readonly helpOpen = signal(false);
   readonly selectedSegmentId = signal<string | null>(null);
@@ -261,6 +265,9 @@ export class EditorComponent implements OnInit, OnDestroy {
     ev.preventDefault();
     runEditorShortcut(action, {
       togglePlay: () => this.togglePlay(),
+      shuttleBack: () => this.shuttleBack(),
+      shuttleStop: () => this.shuttleStop(),
+      shuttleForward: () => this.shuttleForward(),
       markIn: () => this.applyTrim(this.playheadTs(), this.outTs()),
       markOut: () => this.applyTrim(this.inTs(), this.playheadTs()),
       splitAtPlayhead: () => this.splitAtPlayhead(),
@@ -359,6 +366,35 @@ export class EditorComponent implements OnInit, OnDestroy {
 
   togglePlay(): void {
     this.playing.update((v) => !v);
+  }
+
+  private shuttleBack(): void {
+    const speeds = [0.5, 1, 1.5, 2];
+    const idx = speeds.indexOf(this.playbackRate());
+    if (this.playing() && idx > 0) {
+      this.playbackRate.set(speeds[idx - 1]);
+      return;
+    }
+    this.playing.set(false);
+    this.stepSeconds(-2);
+  }
+
+  private shuttleStop(): void {
+    this.playing.set(false);
+    this.playbackRate.set(1);
+  }
+
+  private shuttleForward(): void {
+    const speeds = [0.5, 1, 1.5, 2];
+    if (!this.playing()) {
+      this.playbackRate.set(1);
+      this.playing.set(true);
+      return;
+    }
+    const idx = speeds.indexOf(this.playbackRate());
+    if (idx >= 0 && idx < speeds.length - 1) {
+      this.playbackRate.set(speeds[idx + 1]);
+    }
   }
 
   seekTo(ts: number): void {

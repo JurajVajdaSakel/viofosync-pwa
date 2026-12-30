@@ -27,6 +27,9 @@ export class AuthStore {
       const setup = await firstValueFrom(this.http.get<SetupStatusDto>('/api/setup/status'));
       this.setupStatus.set(setup);
       this.theme.setMode(setup.theme);
+      if (setup.geocode_enabled !== undefined) {
+        this.theme.onlineMapTiles.set(setup.geocode_enabled);
+      }
       if (setup.unconfigured) {
         this.initialized.set(true);
         return;
@@ -57,6 +60,28 @@ export class AuthStore {
     } finally {
       this.user.set(null);
       this.csrfToken.set(null);
+      if (typeof caches !== 'undefined') {
+        try {
+          const names = await caches.keys();
+          for (const name of names) {
+            const cache = await caches.open(name);
+            const keys = await cache.keys();
+            await Promise.all(
+              keys
+                .filter((req) => {
+                  try {
+                    return new URL(req.url).pathname.startsWith('/api/');
+                  } catch {
+                    return false;
+                  }
+                })
+                .map((req) => cache.delete(req)),
+            );
+          }
+        } catch {
+          // Non-fatal: cache storage unavailable
+        }
+      }
     }
   }
 

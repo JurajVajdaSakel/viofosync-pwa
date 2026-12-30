@@ -72,13 +72,12 @@ export class ArchiveController {
     });
   }
 
-  @Get('day/:date')
-  dayDetail(
-    @Param('date') date: string,
-    @Query('driving') driving = 'true',
-    @Query('parking') parking = 'true',
-    @Query('ro') ro = 'true',
-    @Query('camera_id') cameraId?: string,
+  private loadDayWithFilters(
+    date: string,
+    driving: string,
+    parking: string,
+    ro: string,
+    cameraId?: string,
   ) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new BadRequestException('bad date format, use YYYY-MM-DD');
     return this.archive.getDayDetail(date, {
@@ -89,10 +88,26 @@ export class ArchiveController {
     });
   }
 
+  @Get('day/:date')
+  dayDetail(
+    @Param('date') date: string,
+    @Query('driving') driving = 'true',
+    @Query('parking') parking = 'true',
+    @Query('ro') ro = 'true',
+    @Query('camera_id') cameraId?: string,
+  ) {
+    return this.loadDayWithFilters(date, driving, parking, ro, cameraId);
+  }
+
   @Get('day/:date/route')
-  dayRoute(@Param('date') date: string) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new BadRequestException('bad date format, use YYYY-MM-DD');
-    const detail = this.archive.getDayDetail(date);
+  dayRoute(
+    @Param('date') date: string,
+    @Query('driving') driving = 'true',
+    @Query('parking') parking = 'true',
+    @Query('ro') ro = 'true',
+    @Query('camera_id') cameraId?: string,
+  ) {
+    const detail = this.loadDayWithFilters(date, driving, parking, ro, cameraId);
     return {
       day: date,
       geojson: buildSpeedRouteGeoJson(detail.journeys),

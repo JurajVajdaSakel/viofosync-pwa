@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -48,68 +49,29 @@ export class ImportsController {
 
   private resolveRoot(override?: string | null): string {
     const snap = this.settings.get();
-    return (override?.trim() || snap.IMPORT_PATH || path.join(snap.recordings, 'import')).trim();
-  }
-
-  private scanSource(root: string): { items: ScannedImportItem[]; skippedCount: number; totalBytes: number } {
-    const items: ScannedImportItem[] = [];
-    let skippedCount = 0;
-    let totalBytes = 0;
-    const walk = (dir: string) => {
-      let entries: fs.Dirent[];
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const e of entries) {
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) {
-          walk(full);
-          continue;
-        }
-        if (!e.isFile()) continue;
-        const parsed = parseViofoFilename(e.name);
-        if (!parsed) {
-          skippedCount += 1;
-          continue;
-        }
-        let sizeBytes = 0;
-        try {
-          sizeBytes = fs.statSync(full).size;
-        } catch {
-          skippedCount += 1;
-          continue;
-        }
-        const relPath = path.relative(root, full);
-        const ro = isRoSource(relPath);
-        const dest = this.queue.destPathFor(parsed.basename, parsed.timestamp, ro);
-        const present = this.queue.hasLocalCopy(dest, sizeBytes);
-        totalBytes += sizeBytes;
-        items.push({
-          basename: parsed.basename,
-          srcPath: full,
-          relPath,
-          sizeBytes,
-          timestamp: parsed.timestamp,
-          camera: parsed.camera,
-          isRo: ro,
-          present,
-        });
-      }
-    };
-    walk(root);
-    return { items, skippedCount, totalBytes };
+    const defaultRoot = (snap.IMPORT_PATH || path.join(snap.recordings, 'import')).trim();
+    const raw = (override?.trim() || defaultRoot).trim();
+    if (raw.includes('\0')) {
+      throw new BadRequestException('invalid import path');
+    }
+    const allowedBases = [path.resolve(snap.recordings)];
+    if (snap.IMPORT_PATH) allowedBases.push(path.resolve(snap.IMPORT_PATH));
+    const resolved = path.resolve(raw);
+    const isAllowed = allowedBases.some((base) => resolved === base || resolved.startsWith(base + path.sep));
+    if (!isAllowed) {
+      throw new BadRequestException('import path outside allowed directories');
+    }
+    return resolved;
   }
 
   @Post('scan')
   @UseGuards(CsrfGuard)
-  scan(@Body() body: { path?: string | null }) {
+  async scan(@Body() body: { path?: string | null }) {
     const root = this.resolveRoot(body?.path);
     if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
       throw new BadRequestException(`not a readable directory: ${root}`);
     }
-    const man = this.scanSource(root);
+    const man = await this.scanSourceAsync(root);
     const snap = this.settings.get();
     let crossVolume = false;
     try {
@@ -153,6 +115,57 @@ export class ImportsController {
     return { present: presentSet.sort(), skipped };
   }
 
+  private async scanSourceAsync(root: string): Promise<{ items: ScannedImportItem[]; skippedCount: number; totalBytes: number }> {
+    const items: ScannedImportItem[] = [];
+    let skippedCount = 0;
+    let totalBytes = 0;
+    const walk = async (dir: string): Promise<void> => {
+      let entries: fs.Dirent[];
+      try {
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          await walk(full);
+          continue;
+        }
+        if (!e.isFile()) continue;
+        const parsed = parseViofoFilename(e.name);
+        if (!parsed) {
+          skippedCount += 1;
+          continue;
+        }
+        let sizeBytes = 0;
+        try {
+          sizeBytes = (await fs.promises.stat(full)).size;
+        } catch {
+          skippedCount += 1;
+          continue;
+        }
+        const relPath = path.relative(root, full);
+        const ro = isRoSource(relPath);
+        const dest = this.queue.destPathFor(parsed.basename, parsed.timestamp, ro);
+        const present = this.queue.hasLocalCopy(dest, sizeBytes);
+        totalBytes += sizeBytes;
+        items.push({
+          basename: parsed.basename,
+          srcPath: full,
+          relPath,
+          sizeBytes,
+          timestamp: parsed.timestamp,
+          camera: parsed.camera,
+          isRo: ro,
+          present,
+        });
+      }
+    };
+    await walk(root);
+    return { items, skippedCount, totalBytes };
+  }
+
   @Post('ingest')
   @UseGuards(CsrfGuard)
   ingest(@Body() body: { path?: string | null }) {
@@ -164,24 +177,24 @@ export class ImportsController {
       throw new BadRequestException(`not a readable directory: ${root}`);
     }
     this.importRunning = true;
-    setImmediate(() => {
+    void (async () => {
       try {
-        const man = this.scanSource(root);
+        const man = await this.scanSourceAsync(root);
         const skipped = this.queue.skipListedNames(man.items.map((i) => i.basename));
         for (const it of man.items) {
           if (it.present || skipped.has(it.basename)) continue;
           if (!this.storage.makeRoomFor(it.sizeBytes, it.timestamp)) continue;
           const dest = this.queue.destPathFor(it.basename, it.timestamp, it.isRo);
-          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          await fs.promises.mkdir(path.dirname(dest), { recursive: true });
           const tmp = `${dest}${UPLOAD_PART_SUFFIX}`;
-          fs.copyFileSync(it.srcPath, tmp);
-          fs.renameSync(tmp, dest);
+          await fs.promises.copyFile(it.srcPath, tmp);
+          await fs.promises.rename(tmp, dest);
+          this.archive.indexSingleFile(dest);
         }
-        this.archive.scan();
       } finally {
         this.importRunning = false;
       }
-    });
+    })();
     return { ok: true, started: true };
   }
 
@@ -209,7 +222,7 @@ export class ImportsController {
     const snap = this.settings.get();
     const staging = path.join(snap.recordings, STAGING_DIRNAME);
     fs.mkdirSync(staging, { recursive: true });
-    const tmp = path.join(staging, `${parsed.basename}${UPLOAD_PART_SUFFIX}`);
+    const tmp = path.join(staging, `${parsed.basename}.${crypto.randomUUID()}${UPLOAD_PART_SUFFIX}`);
     let written = 0;
 
     try {
@@ -237,9 +250,9 @@ export class ImportsController {
       return { status: 'error', filename: name, detail: 'size mismatch' };
     }
 
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.renameSync(tmp, dest);
-    this.archive.scan();
+    await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+    await fs.promises.rename(tmp, dest);
+    this.archive.indexSingleFile(dest);
     return { status: 'imported', filename: parsed.basename, size_bytes: written };
   }
 }

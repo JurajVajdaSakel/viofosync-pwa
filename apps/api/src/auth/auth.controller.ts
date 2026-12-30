@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { AuthService } from './auth.service.js';
-import { SessionGuard } from './auth.guards.js';
+import { CsrfGuard, SessionGuard } from './auth.guards.js';
 
 @Controller('api/auth')
 export class AuthController {
@@ -31,15 +31,15 @@ export class AuthController {
       throw new UnauthorizedException('invalid password');
     }
     this.auth.clearLoginAttempts(ip);
-    const token = this.auth.issueSessionCookie(reply);
+    const token = this.auth.issueSessionCookie(reply, false, req);
     return { ok: true, csrf: this.auth.issueCsrf(token) };
   }
 
   @Post('logout')
   @HttpCode(200)
-  @UseGuards(SessionGuard)
-  logout(@Res({ passthrough: true }) reply: FastifyReply) {
-    this.auth.clearSessionCookie(reply);
+  @UseGuards(SessionGuard, CsrfGuard)
+  logout(@Req() req: FastifyRequest, @Res({ passthrough: true }) reply: FastifyReply) {
+    this.auth.clearSessionCookie(reply, req);
     return { ok: true };
   }
 
@@ -72,7 +72,7 @@ export class AuthController {
       if (this.auth.passwordRequired) {
         throw new UnauthorizedException('authentication required');
       }
-      sessionToken = this.auth.issueSessionCookie(reply, true);
+      sessionToken = this.auth.issueSessionCookie(reply, true, req);
     }
     return { csrf: this.auth.issueCsrf(sessionToken!) };
   }

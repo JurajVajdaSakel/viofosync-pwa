@@ -6,9 +6,10 @@ import {
   Inject,
   NotFoundException,
   Post,
+  Req,
   Res,
 } from '@nestjs/common';
-import type { FastifyReply } from 'fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import { validateNewPassword, type ProbeResultDto, type SetupStatusDto } from '@viofosync/shared';
 import { AuthService } from '../auth/auth.service.js';
 import { SettingsService } from '../config/settings.service.js';
@@ -102,6 +103,7 @@ export class SetupController {
       unconfigured: snap.is_unconfigured,
       theme: snap.THEME,
       instance_name: snap.INSTANCE_NAME,
+      geocode_enabled: snap.GEOCODE_ENABLED,
     };
   }
 
@@ -112,7 +114,11 @@ export class SetupController {
   }
 
   @Post('setup')
-  setupSubmit(@Body() body: SetupBody, @Res({ passthrough: true }) reply: FastifyReply) {
+  setupSubmit(
+    @Body() body: SetupBody,
+    @Req() req: FastifyRequest,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ) {
     this.requireUnconfigured();
     const password = validateSetupPasswords(body);
     const patch = buildSetupPatch(body, this.settings.get().DISK_CRITICAL_PCT);
@@ -122,7 +128,7 @@ export class SetupController {
       throw new BadRequestException(err instanceof Error ? err.message : String(err));
     }
     this.settings.setPassword(password, 'setup-wizard');
-    const token = this.auth.issueSessionCookie(reply);
+    const token = this.auth.issueSessionCookie(reply, false, req);
     return { ok: true, csrf: this.auth.issueCsrf(token) };
   }
 }

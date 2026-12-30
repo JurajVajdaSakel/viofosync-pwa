@@ -243,6 +243,7 @@ export class CamerasService implements OnModuleInit {
     if (total <= 1) throw new BadRequestException('cannot delete the last vehicle profile');
     if (target.is_default) throw new BadRequestException('activate another vehicle before deleting the default vehicle');
     this.db.sqlite.prepare('UPDATE clip_index SET camera_id = NULL WHERE camera_id = ?').run(id);
+    this.db.sqlite.prepare('UPDATE download_queue SET camera_id = NULL WHERE camera_id = ?').run(id);
     const res = this.db.sqlite.prepare('DELETE FROM cameras WHERE id = ?').run(id);
     return { deleted: res.changes > 0 };
   }

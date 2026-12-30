@@ -46,6 +46,13 @@ import { VsButtonComponent, VsTagComponent, VsTooltipDirective } from '../../sha
           tooltip="Show or hide locked read-only event recordings"
           (clicked)="toggleRo.emit()"
         />
+        <vs-button
+          label="Incidents"
+          size="xs"
+          [severity]="onlyIncidents() ? 'danger' : 'secondary'"
+          tooltip="Show only days with braking anomalies or RO event clips"
+          (clicked)="toggleIncidents.emit()"
+        />
       </div>
 
       @for (d of days(); track d.day) {
@@ -83,6 +90,7 @@ export class ArchiveDaySidebarComponent {
   readonly showDriving = input(true);
   readonly showParking = input(true);
   readonly showRo = input(true);
+  readonly onlyIncidents = input(false);
   readonly vehicles = input<readonly CameraVehicleDto[]>([]);
   readonly selectedVehicleId = input<number | null>(null);
 
@@ -91,6 +99,7 @@ export class ArchiveDaySidebarComponent {
   readonly toggleDriving = output<void>();
   readonly toggleParking = output<void>();
   readonly toggleRo = output<void>();
+  readonly toggleIncidents = output<void>();
 
   readonly formatBytes = formatBytes;
 

@@ -61,9 +61,19 @@ export class DebugController {
     this.inflight = true;
     try {
       const snap = this.settings.get();
-      const rawAddresses = [snap.ADDRESS, snap.ADDRESS_FALLBACK, snap.MQTT_HOST].filter(
-        (v): v is string => Boolean(v),
-      );
+      const vehicleRows = this.db.sqlite
+        .prepare('SELECT address_primary, address_fallback FROM cameras')
+        .all() as Array<{ address_primary: string | null; address_fallback: string | null }>;
+      const rawAddressSet = new Set<string>();
+      for (const v of [
+        snap.ADDRESS,
+        snap.ADDRESS_FALLBACK,
+        snap.MQTT_HOST,
+        ...vehicleRows.flatMap((c) => [c.address_primary, c.address_fallback]),
+      ]) {
+        if (v) rawAddressSet.add(v);
+      }
+      const rawAddresses = [...rawAddressSet];
       const redact = (text: string) => {
         let out = text;
         for (const a of rawAddresses) {

@@ -28,6 +28,7 @@ import {
   type CompiledExportSegment,
   type ExportSegmentPiece,
 } from './filtergraph-builder.js';
+import { buildHudAssSubtitles } from './hud-subtitles.js';
 import { computeSizeTargetPlan } from './size-target.js';
 
 export interface ResolvedExportSource {
@@ -42,6 +43,7 @@ export interface ResolvedExportSource {
   gpsPoints: GpsPoint[];
   anomalies: ClipAnomalyDto[];
   availableEncoders: ReadonlySet<string>;
+  hasAss?: boolean;
 }
 
 export interface RunProgressCallbacks {
@@ -215,7 +217,23 @@ export async function renderExportVideo(
 
   const needsAudio = targetPreset !== 'loop_gif' && targetPreset !== 'loop_webp';
   const pcmPath = path.join(tempDir, `${source.jobId}.part.wav`);
+  let hudAssPath: string | undefined;
   const tempFiles = needsAudio ? [pcmPath, outVideoPath] : [outVideoPath];
+
+  if (source.hasAss && source.project.hud.enabled) {
+    const assContent = buildHudAssSubtitles({
+      points: source.gpsPoints,
+      segments: compiled.segments,
+      hud: source.project.hud,
+      canvasW: canvas.width,
+      canvasH: canvas.height,
+    });
+    if (assContent) {
+      hudAssPath = path.join(tempDir, `${source.jobId}.part.ass`);
+      fs.writeFileSync(hudAssPath, assContent, 'utf8');
+      tempFiles.push(hudAssPath);
+    }
+  }
 
   if (needsAudio) {
     cb.onProgress(0.02, 'audio_pcm');
@@ -230,22 +248,24 @@ export async function renderExportVideo(
     segments: compiled.segments,
     blurBoxes: source.project.blurBoxes,
     filterSuffix: enc.filterSuffix,
+    hudAssPath,
   });
 
   cb.onProgress(0.05, 'encoding');
   const ffArgs = buildFinalEncodeArgs(enc, graph, needsAudio, pcmPath, presetSpec.ext === 'mp4', outVideoPath);
   const vidRes = await runFfmpegWithProgress(ffmpeg, ffArgs, compiled.totalDurationS, 'encoding', tempFiles, cb);
   safeUnlinkFile(pcmPath);
+  if (hudAssPath) safeUnlinkFile(hudAssPath);
   assertOutputFile(outVideoPath, 'FFmpeg render', vidRes.stderr, vidRes.code);
   return enc.encoder;
 }
 
-export function packageEvidenceZip(
+export async function packageEvidenceZip(
   outZipPath: string,
   mp4Path: string,
   source: ResolvedExportSource,
   tempDir: string,
-): void {
+): Promise<void> {
   const gpxPath = path.join(tempDir, `${source.jobId}.part.gpx`);
   const srtPath = path.join(tempDir, `${source.jobId}.part.srt`);
   const geoPath = path.join(tempDir, `${source.jobId}.part.geojson`);
@@ -265,8 +285,8 @@ export function packageEvidenceZip(
     { name: 'route.geojson', filePath: geoPath },
     { name: 'telemetry.csv', filePath: csvPath },
   ];
-  fs.writeFileSync(sumsPath, buildSha256SumsManifest(payloadFiles));
-  writeZipArchive(outZipPath, [...payloadFiles, { name: 'SHA256SUMS.txt', filePath: sumsPath }]);
+  fs.writeFileSync(sumsPath, await buildSha256SumsManifest(payloadFiles));
+  await writeZipArchive(outZipPath, [...payloadFiles, { name: 'SHA256SUMS.txt', filePath: sumsPath }]);
 
   for (const f of [mp4Path, gpxPath, srtPath, geoPath, csvPath, sumsPath]) safeUnlinkFile(f);
 }

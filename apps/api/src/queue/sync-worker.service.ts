@@ -1,7 +1,8 @@
 import fs from 'node:fs';
-import { Inject, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { isRoSource, parseViofoFilename, type ParsedFilename, type SyncScope } from '@viofosync/shared';
 import { ArchiveService } from '../archive/archive.service.js';
+import { CamerasService } from '../cameras/cameras.service.js';
 import {
   CameraConnectionCoordinator,
   CameraUnreachableError,
@@ -31,11 +32,27 @@ interface PendingQueueRow {
   event_type: string | null;
   requested_at: number | null;
   triage_attempts: number;
+  camera_id: number | null;
+}
+
+interface SyncTarget {
+  id: number | null;
+  name: string;
+  is_default: boolean;
+  address_primary: string | null;
+  address_fallback: string | null;
+  primary_scope: SyncScope;
+  alternative_scope: SyncScope;
+  primary_gps_triage: boolean;
+  alternative_gps_triage: boolean;
+  delete_after_download: boolean;
+  delete_ro_after_download: boolean;
 }
 
 @Injectable()
 export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
+  private unsubSyncTrigger: (() => void) | null = null;
   private running = false;
   private stopped = false;
 
@@ -50,11 +67,13 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     @Inject(HubService) private readonly hub: HubService,
     @Inject(LogsService) private readonly logs: LogsService,
     @Inject(NotifyService) private readonly notify: NotifyService,
+    @Optional() @Inject(CamerasService) private readonly cameras?: CamerasService,
   ) {}
 
   onModuleInit(): void {
     this.queue.reconcileOrphans();
     this.queue.emitQueueChanged();
+    this.unsubSyncTrigger = this.hub.onSyncTrigger(() => this.kick());
     if (process.env.VIOFOSYNC_DISABLE_WORKERS === '1') return;
     this.scheduleNext(5_000);
     this.settings.subscribe((keys) => {
@@ -66,8 +85,56 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
 
   onModuleDestroy(): void {
     this.stopped = true;
+    if (this.unsubSyncTrigger) {
+      this.unsubSyncTrigger();
+      this.unsubSyncTrigger = null;
+    }
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+  }
+
+  private resolveSyncTargets(snap: SettingsSnapshot): SyncTarget[] {
+    if (this.cameras) {
+      const configured = this.cameras
+        .list()
+        .filter((v) => Boolean(v.address_primary?.trim() || v.address_fallback?.trim()))
+        .map<SyncTarget>((v) => ({
+          id: v.id,
+          name: v.name,
+          is_default: v.is_default,
+          address_primary: v.address_primary,
+          address_fallback: v.address_fallback,
+          primary_scope: v.primary_scope,
+          alternative_scope: v.alternative_scope,
+          primary_gps_triage: v.primary_gps_triage,
+          alternative_gps_triage: v.alternative_gps_triage,
+          delete_after_download: v.delete_after_download,
+          delete_ro_after_download: v.delete_ro_after_download,
+        }));
+      if (configured.length > 0) return configured;
+    }
+    if (!snap.ADDRESS?.trim() && !snap.ADDRESS_FALLBACK?.trim()) return [];
+    return [
+      {
+        id: null,
+        name: snap.INSTANCE_NAME || 'Default',
+        is_default: true,
+        address_primary: snap.ADDRESS,
+        address_fallback: snap.ADDRESS_FALLBACK,
+        primary_scope: snap.PRIMARY_SCOPE,
+        alternative_scope: snap.ALTERNATIVE_SCOPE,
+        primary_gps_triage: snap.PRIMARY_GPS_TRIAGE,
+        alternative_gps_triage: snap.ALTERNATIVE_GPS_TRIAGE,
+        delete_after_download: snap.DELETE_AFTER_DOWNLOAD,
+        delete_ro_after_download: snap.DELETE_RO_AFTER_DOWNLOAD,
+      },
+    ];
+  }
+
+  private targetCameraClause(target: SyncTarget): { sql: string; params: unknown[] } {
+    if (target.id === null) return { sql: '', params: [] };
+    if (target.is_default) return { sql: ' AND (camera_id = ? OR camera_id IS NULL)', params: [target.id] };
+    return { sql: ' AND camera_id = ?', params: [target.id] };
   }
 
   kick(): void {
@@ -95,7 +162,7 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     if (this.stopped) return;
     if (this.timer) clearTimeout(this.timer);
     const snap = this.settings.get();
-    if (!snap.ENABLE_SCHEDULED_SYNC || !snap.ADDRESS) return;
+    if (!snap.ENABLE_SCHEDULED_SYNC || this.resolveSyncTargets(snap).length === 0) return;
     this.hub.updateStatus({ next_cycle_at: Math.floor((Date.now() + delayMs) / 1000) });
     this.timer = setTimeout(() => {
       void this.runCycle();
@@ -117,18 +184,26 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     return false;
   }
 
-  private enqueueRemoteRecordings(recordings: readonly RemoteRecording[], now: number): number {
+  private enqueueRemoteRecordings(
+    recordings: readonly RemoteRecording[],
+    now: number,
+    cameraId: number | null,
+  ): number {
     const ins = this.db.sqlite.prepare(
       `INSERT OR IGNORE INTO download_queue
-        (filename, source_dir, remote_size, recorded_at, camera, event_type, state, enqueued_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+        (filename, source_dir, remote_size, recorded_at, camera, event_type, state, enqueued_at, camera_id)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
     );
+    const adopt = cameraId !== null
+      ? this.db.sqlite.prepare('UPDATE download_queue SET camera_id = ? WHERE filename = ? AND camera_id IS NULL')
+      : null;
     let newestTs = 0;
     for (const r of recordings) {
       const parsed = parseViofoFilename(r.name);
       if (!parsed) continue;
       if (parsed.timestamp > newestTs) newestTs = parsed.timestamp;
-      ins.run(r.name, r.filepath, r.sizeBytes, parsed.timestamp, parsed.camera, parsed.eventType, now);
+      ins.run(r.name, r.filepath, r.sizeBytes, parsed.timestamp, parsed.camera, parsed.eventType, now, cameraId);
+      if (adopt) adopt.run(cameraId, r.name);
     }
     this.queue.emitQueueChanged();
     return newestTs;
@@ -143,22 +218,29 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     address: string,
     item: PendingQueueRow,
     parsed: ParsedFilename,
+    target: SyncTarget,
     snap: SettingsSnapshot,
     now: number,
   ): Promise<{ skipped: boolean }> {
+    const camClause = this.targetCameraClause(target);
     try {
       const reader = this.novatek.createRemoteRangeReader(address, item.source_dir, snap.TIMEOUT * 1000);
-      const pts = await extractMp4GpsTrack(reader, parsed.timestamp);
+      const pts = await extractMp4GpsTrack(reader, parsed.timestamp, { concurrency: 2 });
       this.db.sqlite
         .prepare('UPDATE download_queue SET triage_attempts = 1, triage_last_attempt_at = ? WHERE id = ?')
         .run(now, item.id);
 
-      const excludedBy = matchesExcludedGeofence(pts, snap.LOCATIONS);
-      if (excludedBy) {
-        this.db.sqlite
-          .prepare("UPDATE download_queue SET state = 'skipped', skip_reason = 'geofence' WHERE id = ?")
-          .run(item.id);
-        return { skipped: true };
+      if (item.requested_at === null) {
+        const excludedBy = matchesExcludedGeofence(pts, snap.LOCATIONS);
+        if (excludedBy) {
+          this.db.sqlite
+            .prepare(
+              `UPDATE download_queue SET state = 'skipped', skip_reason = 'geofence'
+               WHERE id = ? OR (state = 'pending' AND requested_at IS NULL AND recorded_at IS NOT NULL AND abs(recorded_at - ?) <= 3${camClause.sql})`,
+            )
+            .run(item.id, item.recorded_at ?? parsed.timestamp, ...camClause.params);
+          return { skipped: true };
+        }
       }
 
       const anomalies = detectGpsAnomalies(pts, { brakeThresholdG: snap.ANOMALY_BRAKE_G });
@@ -171,8 +253,8 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
           insA.run(item.id, a.ts, a.kind, a.peakG, a.speedMps, a.lat, a.lon);
         }
         this.db.sqlite
-          .prepare('UPDATE download_queue SET priority = priority + 50 WHERE abs(recorded_at - ?) <= 3')
-          .run(item.recorded_at ?? parsed.timestamp);
+          .prepare(`UPDATE download_queue SET priority = priority + 50 WHERE abs(recorded_at - ?) <= 3${camClause.sql}`)
+          .run(item.recorded_at ?? parsed.timestamp, ...camClause.params);
       }
     } catch {
       this.db.sqlite
@@ -205,12 +287,12 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     item: PendingQueueRow,
     dest: string,
     ro: boolean,
-    snap: SettingsSnapshot,
+    target: SyncTarget,
   ): Promise<void> {
-    if (!snap.DELETE_AFTER_DOWNLOAD || (ro && !snap.DELETE_RO_AFTER_DOWNLOAD)) return;
+    if (!target.delete_after_download || (ro && !target.delete_ro_after_download)) return;
     try {
       const deleted = await this.novatek.deleteRemoteVerified(address, item.source_dir, dest, {
-        roAllowed: snap.DELETE_RO_AFTER_DOWNLOAD,
+        roAllowed: target.delete_ro_after_download,
       });
       if (deleted) {
         this.db.sqlite.prepare("UPDATE download_queue SET state = 'gone' WHERE id = ?").run(item.id);
@@ -228,20 +310,29 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     item: PendingQueueRow,
     parsed: ParsedFilename | null,
     ro: boolean,
+    target: SyncTarget,
     snap: SettingsSnapshot,
     now: number,
   ): Promise<void> {
     const dest = this.queue.destPathFor(item.filename, item.recorded_at ?? now, ro);
     this.db.sqlite.prepare("UPDATE download_queue SET state = 'downloading', started_at = ? WHERE id = ?").run(now, item.id);
     this.hub.updateStatus({ active_file: item.filename });
+    const downloadStartedAt = Date.now();
+    let lastProgressAt = 0;
     try {
       await this.novatek.downloadFile(address, item.source_dir, dest, {
         expectedSize: item.remote_size,
         timeoutMs: Math.max(15_000, snap.TIMEOUT * 1000),
         onProgress: (done, total) => {
+          const nowMs = Date.now();
+          if (nowMs - lastProgressAt < 250 && (total === 0 || done < total)) return;
+          lastProgressAt = nowMs;
+          const elapsedS = Math.max(0.1, (nowMs - downloadStartedAt) / 1000);
+          const speedBps = Math.round(done / elapsedS);
+          const etaS = total > done && speedBps > 0 ? Math.round((total - done) / speedBps) : total > 0 && done >= total ? 0 : null;
           this.hub.broadcast({
             type: 'item_progress',
-            data: { filename: item.filename, bytes_done: done, total_bytes: total, speed_bps: 0, eta_s: null },
+            data: { filename: item.filename, bytes_done: done, total_bytes: total, speed_bps: speedBps, eta_s: etaS },
           });
         },
       });
@@ -258,14 +349,15 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
           );
         }
       }
+      this.archive.indexSingleFile(dest, target.id);
       if (ro) {
         void this.notify.notifyEvent('ro_synced', 'RO Event Clip Synced', `Downloaded ${item.filename}`);
       }
-      await this.maybeDeleteAfterDownload(address, item, dest, ro, snap);
+      await this.maybeDeleteAfterDownload(address, item, dest, ro, target);
     } catch (err) {
       this.db.sqlite
-        .prepare("UPDATE download_queue SET state = 'failed', attempts = attempts + 1, last_error = ? WHERE id = ?")
-        .run(err instanceof Error ? err.message : String(err), item.id);
+        .prepare("UPDATE download_queue SET state = 'failed', attempts = attempts + 1, last_attempt_at = ?, last_error = ? WHERE id = ?")
+        .run(Math.floor(Date.now() / 1000), err instanceof Error ? err.message : String(err), item.id);
     }
   }
 
@@ -280,41 +372,90 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     return recordState !== 0 && Boolean(item.recorded_at) && newestTs - (item.recorded_at ?? 0) <= 3;
   }
 
+  private queryRetryablePending(maxAttempts: number, retryCutoff: number, target: SyncTarget): PendingQueueRow[] {
+    const camClause = this.targetCameraClause(target);
+    return this.db.sqlite
+      .prepare(
+        `SELECT id, filename, source_dir, remote_size, recorded_at, camera, event_type, requested_at, triage_attempts, camera_id
+         FROM download_queue
+         WHERE (state = 'pending'
+            OR (state = 'failed' AND attempts < ? AND (last_attempt_at IS NULL OR last_attempt_at <= ?)))${camClause.sql}
+         ORDER BY priority DESC, recorded_at DESC`,
+      )
+      .all(maxAttempts, retryCutoff, ...camClause.params) as PendingQueueRow[];
+  }
+
+  private async runTriagePass(
+    address: string,
+    items: readonly PendingQueueRow[],
+    scope: SyncScope,
+    recordState: number | null,
+    newestTs: number,
+    target: SyncTarget,
+    snap: SettingsSnapshot,
+    now: number,
+  ): Promise<void> {
+    for (const item of items) {
+      if (this.stopped) break;
+      const ro = isRoSource(item.source_dir);
+      if (this.shouldSkipPendingItem(item, ro, scope, recordState, newestTs)) continue;
+      const parsed = parseViofoFilename(item.filename);
+      if (!parsed?.isGpsLens || item.triage_attempts !== 0) continue;
+      const res = await this.triagePendingItem(address, item, parsed, target, snap, now);
+      if (res.skipped) this.queue.emitQueueChanged();
+    }
+  }
+
+  private async handleOnePendingDownload(
+    address: string,
+    item: PendingQueueRow,
+    target: SyncTarget,
+    snap: SettingsSnapshot,
+    now: number,
+  ): Promise<void> {
+    const ro = isRoSource(item.source_dir);
+    const dest = this.queue.destPathFor(item.filename, item.recorded_at ?? now, ro);
+    if (this.queue.hasLocalCopy(dest, item.remote_size)) {
+      this.db.sqlite
+        .prepare("UPDATE download_queue SET state = 'done', finished_at = ?, last_error = NULL WHERE id = ?")
+        .run(Math.floor(Date.now() / 1000), item.id);
+      this.archive.indexSingleFile(dest, target.id);
+      await this.maybeDeleteAfterDownload(address, item, dest, ro, target);
+      this.queue.emitQueueChanged();
+      return;
+    }
+    if (!this.storage.makeRoomFor(item.remote_size ?? 0, item.recorded_at ?? now)) {
+      this.logs.warn('sync_worker', `Insufficient space to download ${item.filename}; leaving pending`);
+      return;
+    }
+    await this.downloadAndFinalizeItem(address, item, parseViofoFilename(item.filename), ro, target, snap, now);
+    this.queue.emitQueueChanged();
+  }
+
   private async processPendingItems(
     address: string,
     source: 'primary' | 'alternative',
     newestTs: number,
+    target: SyncTarget,
     snap: SettingsSnapshot,
     now: number,
   ): Promise<void> {
     const recordState = await this.novatek.readRecordState(address);
-    const triageOn = source === 'primary' ? snap.PRIMARY_GPS_TRIAGE : snap.ALTERNATIVE_GPS_TRIAGE;
-    const scope = source === 'primary' ? snap.PRIMARY_SCOPE : snap.ALTERNATIVE_SCOPE;
-    const pending = this.db.sqlite
-      .prepare(
-        `SELECT id, filename, source_dir, remote_size, recorded_at, camera, event_type, requested_at, triage_attempts
-         FROM download_queue
-         WHERE state = 'pending'
-         ORDER BY priority DESC, recorded_at DESC`,
-      )
-      .all() as PendingQueueRow[];
+    const triageOn = source === 'primary' ? target.primary_gps_triage : target.alternative_gps_triage;
+    const scope = source === 'primary' ? target.primary_scope : target.alternative_scope;
+    const retryCutoff = now - 60;
 
-    for (const item of pending) {
-      if (this.stopped) break;
+    if (triageOn) {
+      const candidates = this.queryRetryablePending(snap.MAX_DOWNLOAD_ATTEMPTS, retryCutoff, target);
+      await this.runTriagePass(address, candidates, scope, recordState, newestTs, target, snap, now);
+    }
+
+    const activeQueue = this.queryRetryablePending(snap.MAX_DOWNLOAD_ATTEMPTS, retryCutoff, target);
+    for (const item of activeQueue) {
+      if (this.stopped || this.isDiskCritical(snap)) break;
       const ro = isRoSource(item.source_dir);
       if (this.shouldSkipPendingItem(item, ro, scope, recordState, newestTs)) continue;
-
-      const parsed = parseViofoFilename(item.filename);
-      if (triageOn && parsed?.isGpsLens && item.triage_attempts === 0) {
-        const res = await this.triagePendingItem(address, item, parsed, snap, now);
-        if (res.skipped) {
-          this.queue.emitQueueChanged();
-          continue;
-        }
-      }
-
-      await this.downloadAndFinalizeItem(address, item, parsed, ro, snap, now);
-      this.queue.emitQueueChanged();
+      await this.handleOnePendingDownload(address, item, target, snap, now);
     }
   }
 
@@ -329,11 +470,44 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     this.hub.setSyncError({ kind: null, message: msg, at: Math.floor(Date.now() / 1000) });
   }
 
+  private async syncOneVehicle(
+    target: SyncTarget,
+    snap: SettingsSnapshot,
+    multiVehicle: boolean,
+  ): Promise<{ reachable: true; address: string; source: 'primary' | 'alternative' } | { reachable: false }> {
+    const candidates = this.coordinator.orderCandidates(target.address_primary, target.address_fallback);
+    if (candidates.length === 0) return { reachable: false };
+    const prefix = multiVehicle ? `[${target.name}] ` : '';
+    this.hub.updateStatus({ running: true, state: 'listing', phase: `${prefix}Connecting to dashcam` });
+    try {
+      const { address, result: recordings } = await this.coordinator.withFailover(candidates, (addr) =>
+        this.novatek.listRecordings(addr, { useHtml: snap.HTML, timeoutMs: snap.TIMEOUT * 1000 }),
+      );
+      const source: 'primary' | 'alternative' = address === target.address_primary ? 'primary' : 'alternative';
+      this.hub.updateStatus({
+        dashcam_online: true,
+        dashcam_address: address,
+        source,
+        state: 'syncing',
+        phase: `${prefix}Found ${recordings.length} clips`,
+      });
+      const now = Math.floor(Date.now() / 1000);
+      const newestTs = this.enqueueRemoteRecordings(recordings, now, target.id);
+      await this.processPendingItems(address, source, newestTs, target, snap, now);
+      return { reachable: true, address, source };
+    } catch (err) {
+      if (err instanceof CameraUnreachableError) {
+        return { reachable: false };
+      }
+      throw err;
+    }
+  }
+
   async runCycle(): Promise<void> {
     if (this.running || this.stopped) return;
     const snap = this.settings.get();
-    const candidates = this.coordinator.orderCandidates(snap.ADDRESS, snap.ADDRESS_FALLBACK);
-    if (candidates.length === 0) return;
+    const targets = this.resolveSyncTargets(snap);
+    if (targets.length === 0) return;
 
     if (this.isDiskCritical(snap)) {
       this.scheduleNext(snap.SYNC_INTERVAL * 1000);
@@ -341,28 +515,38 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     }
 
     this.running = true;
-    this.hub.updateStatus({ running: true, state: 'listing', phase: 'Connecting to dashcam' });
+    const multiVehicle = targets.length > 1;
+    let reachableCount = 0;
+    let unreachableCount = 0;
+    let lastReachable: { address: string; source: 'primary' | 'alternative' } | null = null;
     try {
-      const { address, result: recordings } = await this.coordinator.withFailover(candidates, (addr) =>
-        this.novatek.listRecordings(addr, { useHtml: snap.HTML, timeoutMs: snap.TIMEOUT * 1000 }),
-      );
-      const source: 'primary' | 'alternative' = address === snap.ADDRESS ? 'primary' : 'alternative';
-      this.hub.updateStatus({
-        dashcam_online: true,
-        dashcam_address: address,
-        source,
-        state: 'syncing',
-        phase: `Found ${recordings.length} clips`,
-      });
-      this.hub.setSyncError(null);
+      for (const target of targets) {
+        if (this.stopped || this.isDiskCritical(snap)) break;
+        const res = await this.syncOneVehicle(target, snap, multiVehicle);
+        if (res.reachable) {
+          reachableCount += 1;
+          lastReachable = { address: res.address, source: res.source };
+        } else {
+          unreachableCount += 1;
+        }
+      }
 
-      const now = Math.floor(Date.now() / 1000);
-      const newestTs = this.enqueueRemoteRecordings(recordings, now);
-      await this.processPendingItems(address, source, newestTs, snap, now);
-
-      this.archive.scan();
-      this.storage.sweepRetention({ protectIds: this.storage.exportProtectIds() });
-      this.hub.updateStatus({ last_cycle_at: Math.floor(Date.now() / 1000), active_file: null, state: 'idle', phase: null });
+      if (reachableCount > 0 && lastReachable) {
+        this.hub.setSyncError(null);
+        this.storage.sweepRetention({ protectIds: this.storage.exportProtectIds() });
+        this.archive.scan();
+        this.hub.updateStatus({
+          dashcam_online: true,
+          dashcam_address: lastReachable.address,
+          source: lastReachable.source,
+          last_cycle_at: Math.floor(Date.now() / 1000),
+          active_file: null,
+          state: 'idle',
+          phase: null,
+        });
+      } else if (unreachableCount > 0) {
+        this.hub.updateStatus({ dashcam_online: false, state: 'offline', phase: 'Dashcam unreachable' });
+      }
     } catch (err) {
       this.handleCycleError(err);
     } finally {

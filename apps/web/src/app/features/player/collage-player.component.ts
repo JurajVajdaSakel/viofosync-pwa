@@ -96,7 +96,7 @@ import {
                 #videoEl
                 [attr.data-channel]="slot.channel"
                 [src]="slotSrc(slot)"
-                [muted]="slot.channel !== masterChannel()"
+                [muted]="muted() || slot.channel !== masterChannel()"
                 playsinline
                 preload="metadata"
                 class="w-full h-full object-contain"
@@ -189,6 +189,7 @@ export class CollagePlayerComponent implements OnDestroy {
   readonly isFullscreen = signal(false);
   readonly mirrors = signal<MirrorMap>(loadMirrorPrefs());
   readonly playing = signal(false);
+  readonly muted = signal(false);
   readonly buffering = signal(false);
   readonly currentTime = signal(0);
   readonly rate = signal(1);
@@ -262,14 +263,42 @@ export class CollagePlayerComponent implements OnDestroy {
 
   @HostListener('window:keydown', ['$event'])
   onKeyDown(ev: KeyboardEvent): void {
-    const tag = (ev.target as HTMLElement | null)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    const target = ev.target as HTMLElement | null;
+    const tag = target?.tagName?.toUpperCase();
+    if (target?.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A') {
+      return;
+    }
     if (ev.key === 'f' || ev.key === 'F') {
       ev.preventDefault();
       void this.toggleFullscreen();
-    } else if (ev.key === ' ' && this.capture()) {
+      return;
+    }
+    if (!this.capture()) return;
+    if (ev.key === ' ') {
       ev.preventDefault();
       void this.togglePlay();
+    } else if (ev.key === 'm' || ev.key === 'M') {
+      ev.preventDefault();
+      this.muted.update((v) => !v);
+    } else if (ev.key === 'ArrowLeft') {
+      ev.preventDefault();
+      this.seekToRelative(Math.max(0, this.currentTime() - (ev.shiftKey ? 15 : 5)));
+    } else if (ev.key === 'ArrowRight') {
+      ev.preventDefault();
+      this.seekToRelative(Math.min(this.duration(), this.currentTime() + (ev.shiftKey ? 15 : 5)));
+    } else if (ev.key === ',') {
+      ev.preventDefault();
+      this.stepFrame(-1);
+    } else if (ev.key === '.') {
+      ev.preventDefault();
+      this.stepFrame(1);
+    } else if (ev.key === '1' || ev.key === '2' || ev.key === '3') {
+      const slot = this.visibleSlots()[Number(ev.key) - 1];
+      if (slot && !this.soloChannel()) {
+        ev.preventDefault();
+        this.setHero(slot.channel);
+      }
     }
   }
 

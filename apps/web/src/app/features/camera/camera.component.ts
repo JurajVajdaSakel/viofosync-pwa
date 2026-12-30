@@ -7,6 +7,7 @@ import {
   OnDestroy,
   OnInit,
   ViewChild,
+  effect,
   inject,
   signal,
 } from '@angular/core';
@@ -19,6 +20,7 @@ import type {
   CameraGpsDto,
   CameraInfoDto,
 } from '@viofosync/shared';
+import { apiErrorMsg } from '../../core/format';
 import { buildMapStyle, circlePolygonGeoJson, type GeoJsonFeatureCollection } from '../../core/map-style';
 import { ThemeService } from '../../core/theme.service';
 import { VsButtonComponent, VsMessageComponent, VsToggleComponent, VsTooltipDirective } from '../../shared/ui';
@@ -29,10 +31,6 @@ import {
 } from './camera-telemetry-catalog.component';
 import { CameraViewfinderComponent } from './camera-viewfinder.component';
 import { VehicleProfilesComponent } from './vehicle-profiles.component';
-
-function apiErrorMsg(err: unknown, fallback: string): string {
-  return (err as { error?: { message?: string } })?.error?.message ?? fallback;
-}
 
 function syncGeofenceMapLayer(map: MapLibreMap, zones: CameraGeofenceDto['zones'], gps: CameraGpsDto | null): void {
   const configured = zones.filter((z) => z.configured && z.lat !== null && z.lon !== null);
@@ -118,12 +116,12 @@ function syncGeofenceMapLayer(map: MapLibreMap, zones: CameraGeofenceDto['zones'
                   <div class="flex items-center gap-1">
                     <input
                       type="number"
-                      [(ngModel)]="captureRadius"
+                      [(ngModel)]="captureRadiusByZone[z.zone]"
                       min="20"
                       max="500"
                       class="vs-input flex-1"
                       vsTooltip="Geofence radius in meters (20–500 m)"
-                      aria-label="Zone radius meters"
+                      [attr.aria-label]="'Zone ' + z.zone + ' radius meters'"
                     />
                     <vs-button
                       label="Set"
@@ -151,6 +149,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
 
   @ViewChild('geoMap') mapRef?: ElementRef<HTMLDivElement>;
   private map: MapLibreMap | null = null;
+  private lastStyleKey = '';
 
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);
@@ -158,7 +157,19 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   readonly catalog = signal<CameraCatalogDto | null>(null);
   readonly gps = signal<CameraGpsDto | null>(null);
   readonly geofence = signal<CameraGeofenceDto | null>(null);
-  captureRadius = 50;
+  captureRadiusByZone: Record<number, number> = { 1: 50, 2: 50, 3: 50 };
+
+  constructor() {
+    effect(() => {
+      const dark = this.theme.isDarkActive();
+      const online = this.theme.onlineMapTiles();
+      const key = `${dark}:${online}`;
+      if (!this.map || key === this.lastStyleKey) return;
+      this.lastStyleKey = key;
+      this.map.setStyle(buildMapStyle(dark, online));
+      this.map.once('style.load', () => this.renderZones());
+    });
+  }
 
   async ngOnInit(): Promise<void> {
     await this.loadAll();
@@ -167,9 +178,12 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
   ngAfterViewInit(): void {
     if (!this.mapRef?.nativeElement) return;
     try {
+      const dark = this.theme.isDarkActive();
+      const online = this.theme.onlineMapTiles();
+      this.lastStyleKey = `${dark}:${online}`;
       this.map = new MapLibreMap({
         container: this.mapRef.nativeElement,
-        style: buildMapStyle(this.theme.isDarkActive(), true),
+        style: buildMapStyle(dark, online),
         center: [-79.38, 43.65],
         zoom: 12,
       });
@@ -188,21 +202,31 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
     this.loading.set(true);
     this.error.set(null);
     try {
-      const [info, catalog, gps, geofence] = await Promise.all([
-        firstValueFrom(this.http.get<CameraInfoDto>('/api/camera/info')),
-        firstValueFrom(this.http.get<CameraCatalogDto>('/api/camera/settings/catalog')),
-        firstValueFrom(this.http.get<CameraGpsDto>('/api/camera/gps')),
-        firstValueFrom(this.http.get<CameraGeofenceDto>('/api/camera/geofence')),
-      ]);
-      this.info.set(info);
-      this.catalog.set(catalog);
-      this.gps.set(gps);
-      this.geofence.set(geofence);
+      const ov = await firstValueFrom(
+        this.http.get<{
+          info: CameraInfoDto;
+          catalog: CameraCatalogDto;
+          gps: CameraGpsDto;
+          geofence: CameraGeofenceDto;
+        }>('/api/camera/overview'),
+      );
+      this.info.set(ov.info);
+      this.catalog.set(ov.catalog);
+      this.gps.set(ov.gps);
+      this.geofence.set(ov.geofence);
+      this.seedZoneRadii(ov.geofence);
       this.renderZones();
     } catch (err: unknown) {
       this.error.set(apiErrorMsg(err, 'Camera unreachable or not configured'));
     } finally {
       this.loading.set(false);
+    }
+  }
+
+  private seedZoneRadii(gf: CameraGeofenceDto | null): void {
+    if (!gf?.zones) return;
+    for (const z of gf.zones) {
+      if (z.radius_m) this.captureRadiusByZone[z.zone] = z.radius_m;
     }
   }
 
@@ -236,7 +260,7 @@ export class CameraComponent implements OnInit, AfterViewInit, OnDestroy {
       this.geofence.set(
         await firstValueFrom(
           this.http.post<CameraGeofenceDto>(`/api/camera/geofence/${zone}/capture`, {
-            radius_m: this.captureRadius,
+            radius_m: this.captureRadiusByZone[zone] ?? 50,
           }),
         ),
       );

@@ -1,9 +1,10 @@
 import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
-import { VsButtonComponent } from '../../shared/ui';
+import { FormsModule } from '@angular/forms';
+import { VsButtonComponent, VsTooltipDirective } from '../../shared/ui';
 
 @Component({
   selector: 'vs-editor-timeline-toolbar',
-  imports: [VsButtonComponent],
+  imports: [FormsModule, VsButtonComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
@@ -18,6 +19,17 @@ import { VsButtonComponent } from '../../shared/ui';
         <vs-button icon="step-back" size="xs" severity="secondary" tooltip="Step backward 1 frame" ariaLabel="Step back" (clicked)="stepFrame.emit(-1)" />
         <vs-button icon="step-forward" size="xs" severity="secondary" tooltip="Step forward 1 frame" ariaLabel="Step forward" (clicked)="stepFrame.emit(1)" />
         <vs-button label="Split (S)" icon="scissors" size="xs" severity="secondary" tooltip="Split active segment at playhead (S)" (clicked)="splitRequested.emit()" />
+        <select
+          class="vs-select py-0.5 text-[11px] h-6"
+          aria-label="Playback speed"
+          vsTooltip="Playback speed (J slower · K pause · L faster)"
+          [ngModel]="rate()"
+          (ngModelChange)="rateChange.emit(Number($event))"
+        >
+          @for (opt of speedOptions; track opt) {
+            <option [ngValue]="opt">{{ opt }}&times;</option>
+          }
+        </select>
         <span class="font-mono text-[var(--vs-muted)] ml-1">
           {{ formatTime(playheadTs()) }} · In {{ formatTime(inTs()) }} → Out {{ formatTime(outTs()) }}
         </span>
@@ -37,12 +49,17 @@ export class EditorTimelineToolbarComponent {
   readonly inTs = input(0);
   readonly outTs = input(0);
   readonly zoom = input(1);
+  readonly rate = input(1);
 
   readonly togglePlay = output<void>();
   readonly stepFrame = output<-1 | 1>();
   readonly splitRequested = output<void>();
   readonly zoomDelta = output<number>();
+  readonly rateChange = output<number>();
   readonly helpRequested = output<void>();
+
+  readonly speedOptions = [0.5, 1, 1.5, 2] as const;
+  readonly Number = Number;
 
   formatTime(ts: number): string {
     return ts > 0 ? new Date(ts * 1000).toLocaleTimeString() : '--:--:--';

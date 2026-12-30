@@ -2,17 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
-import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { defaultDbPath, migrateLegacyDbPath, runMigrations, warnIfNetworkVolume } from './migrator.js';
-import { schema } from './schema.js';
-
-export type AppDb = BetterSQLite3Database<typeof schema>;
 
 @Injectable()
 export class DbService implements OnModuleDestroy {
   readonly path: string;
   readonly sqlite: BetterSqlite3.Database;
-  readonly db: AppDb;
   readonly backedUpV2: boolean;
 
   constructor() {
@@ -23,7 +18,6 @@ export class DbService implements OnModuleDestroy {
     this.sqlite = new BetterSqlite3(this.path);
     const { backedUp } = runMigrations(this.sqlite, this.path);
     this.backedUpV2 = backedUp;
-    this.db = drizzle(this.sqlite, { schema });
   }
 
   /**

@@ -1,8 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import '@angular/compiler';
+import { HttpErrorResponse, HttpRequest, HttpResponse } from '@angular/common/http';
+import { EnvironmentInjector, createEnvironmentInjector, runInInjectionContext } from '@angular/core';
+import { Router } from '@angular/router';
+import { of, throwError } from 'rxjs';
+import { describe, expect, it, vi } from 'vitest';
 import type { ArchiveCaptureGroupDto, ArchiveJourneyDto } from '@viofosync/shared';
 import { filterCapturesForJourney, resolveJourneyStartCaptureKey } from '../features/archive/map-types';
+import { authCsrfInterceptor } from './auth-csrf.interceptor';
+import { AuthStore } from './auth.store';
 import { WsProgressService } from './ws-progress.service';
 import { formatBytes, formatClockHm } from './format';
+import { buildMapStyle } from './map-style';
 
 describe('WsProgressService surgical signal updates', () => {
   it('updates keyed itemProgress and exportProgress maps without dropping sibling entries', () => {
@@ -30,6 +38,34 @@ describe('WsProgressService surgical signal updates', () => {
     expect(svc.syncStatus().pending_count).toBe(3);
     expect(svc.queueVersion()).toBe(1);
     svc.disconnect();
+  });
+
+  it('does not schedule reconnect on 4401/4403 auth close codes', () => {
+    const origWs = globalThis.WebSocket;
+    let lastInstance: { onclose?: (ev: { code: number }) => void; onopen?: () => void; close: () => void } | null = null;
+    class FakeWebSocket {
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onclose: ((ev: { code: number }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(_url: string) {
+        lastInstance = this;
+      }
+      close() {}
+    }
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+    try {
+      const svc = new WsProgressService();
+      svc.connect();
+      expect(lastInstance).not.toBeNull();
+      lastInstance!.onclose?.({ code: 4401 });
+      expect(svc.connected()).toBe(false);
+      // Should not leave a pending reconnect timer
+      expect((svc as unknown as { reconnectTimer: unknown }).reconnectTimer).toBeNull();
+      svc.disconnect();
+    } finally {
+      globalThis.WebSocket = origWs;
+    }
   });
 });
 
@@ -93,5 +129,66 @@ describe('resolveJourneyStartCaptureKey', () => {
     expect(filterCapturesForJourney(j1, caps).map((c) => c.key_ts)).toEqual([1000, 1060]);
     expect(filterCapturesForJourney(j2, caps).map((c) => c.key_ts)).toEqual([5000, 5060]);
     expect(filterCapturesForJourney(j2NoKeys, caps).map((c) => c.key_ts)).toEqual([5000, 5060]);
+  });
+});
+
+describe('buildMapStyle dark/light and offline/online switching', () => {
+  it('omits OSM raster tiles when allowOnlineTiles is false and switches background color by theme', () => {
+    const darkOffline = buildMapStyle(true, false);
+    expect(darkOffline.sources['osm']).toBeUndefined();
+    expect((darkOffline.layers[0] as { paint: { 'background-color': string } }).paint['background-color']).toBe('#0f172a');
+
+    const lightOffline = buildMapStyle(false, false);
+    expect(lightOffline.sources['osm']).toBeUndefined();
+    expect((lightOffline.layers[0] as { paint: { 'background-color': string } }).paint['background-color']).toBe('#f1f5f9');
+
+    const darkOnline = buildMapStyle(true, true);
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      expect(darkOnline.sources['osm']).toBeDefined();
+    }
+  });
+});
+
+describe('authCsrfInterceptor', () => {
+  function runWith(url: string, method: 'GET' | 'POST', status = 200) {
+    const navigate = vi.fn();
+    const clearSession = vi.fn();
+    const injector = createEnvironmentInjector(
+      [
+        { provide: AuthStore, useValue: { csrfToken: () => 'tok-123', clearSession } },
+        { provide: Router, useValue: { url: '/archive', navigate } },
+      ],
+      null as unknown as EnvironmentInjector,
+    );
+    let seenReq: HttpRequest<unknown> | null = null;
+    const req = new HttpRequest(method, url, method === 'POST' ? {} : undefined);
+    const next = (r: HttpRequest<unknown>) => {
+      seenReq = r;
+      if (status >= 400) return throwError(() => new HttpErrorResponse({ status, url }));
+      return of(new HttpResponse({ status }));
+    };
+    const obs = runInInjectionContext(injector, () => authCsrfInterceptor(req, next));
+    obs.subscribe({ error: () => {} });
+    injector.destroy();
+    return { seenReq: seenReq!, navigate, clearSession };
+  }
+
+  it('attaches X-CSRF-Token on POST and omits it on GET', () => {
+    const post = runWith('/api/archive/rescan', 'POST', 200);
+    expect(post.seenReq.headers.get('X-CSRF-Token')).toBe('tok-123');
+    const get = runWith('/api/archive/days', 'GET', 200);
+    expect(get.seenReq.headers.get('X-CSRF-Token')).toBeNull();
+  });
+
+  it('redirects to /login on 401 for normal API routes, but skips auth probes and password changes', () => {
+    const normal = runWith('/api/archive/days', 'GET', 401);
+    expect(normal.clearSession).toHaveBeenCalledTimes(1);
+    expect(normal.navigate).toHaveBeenCalledWith(['/login']);
+
+    const me = runWith('/api/auth/me', 'GET', 401);
+    expect(me.navigate).not.toHaveBeenCalled();
+
+    const pwd = runWith('/api/settings/password', 'POST', 401);
+    expect(pwd.navigate).not.toHaveBeenCalled();
   });
 });

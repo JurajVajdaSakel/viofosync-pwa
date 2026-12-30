@@ -5,7 +5,7 @@
  * - Denies introducing Angular DomSanitizer.bypassSecurityTrust* in frontend source.
  * - Denies introducing external runtime CDN URLs (unpkg/jsdelivr/cdnjs) in HTML files.
  * - Denies hardcoded secret keys in tracked MCP configuration files.
- * - Protects DESTRUCTIVE_CMDS denylist entries in viofosync_lib/_control.py.
+ * - Protects DESTRUCTIVE_CMDS denylist entries in packages/shared/src/novatek.ts.
  * - Forces explicit confirmation for docker push, force-push, and direct destructive Novatek HTTP calls.
  */
 import fs from 'node:fs';
@@ -143,11 +143,12 @@ if (toolName === 'run_command') {
   const isDockerPush = /\bdocker\s+(?:buildx\s+)?(?:build\b[^\n]*--push|push)\b/i.test(cmd);
   const isForcePush = /\bgit\s+push\b[^\n]*(?:--force\b|--force-with-lease\b|(?:^|\s)-f(?:\s|$))/i.test(cmd);
   const isDestructiveNovatekHttp =
-    /\b(curl|wget|httpie|http)\b/i.test(cmd) && /\bcmd=(3010|3011|3013|9317)\b/i.test(cmd);
+    /\b(curl|wget|httpie|http)\b/i.test(cmd) &&
+    /\bcmd=(3010|3011|3013|3018|3023|4003|8230|9316|9317)\b/i.test(cmd);
 
   if (isDockerPush || isForcePush || isDestructiveNovatekHttp) {
     const reason = isDestructiveNovatekHttp
-      ? 'Direct destructive Novatek camera HTTP command detected (cmd=3010/3011/3013/9317). Explicit user confirmation is required.'
+      ? 'Direct destructive Novatek camera HTTP command detected (cmd in DESTRUCTIVE_CMDS). Explicit user confirmation is required.'
       : isDockerPush
         ? 'Docker image push detected. Explicit user confirmation is required.'
         : 'Git force-push detected. Explicit user confirmation is required.';

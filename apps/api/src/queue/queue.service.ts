@@ -17,6 +17,7 @@ import { HubService } from '../hub/hub.service.js';
 type QueueRow = Omit<QueueItemDto, 'manual' | 'locked' | 'is_ro' | 'held' | 'stranded'> & {
   manual: number;
   locked: number;
+  camera_id?: number | null;
 };
 
 interface QueueFilterOpts {
@@ -24,12 +25,14 @@ interface QueueFilterOpts {
   driving?: boolean;
   parking?: boolean;
   ro?: boolean;
+  cameraId?: number;
 }
 
 function matchesQueueRowFilter(
-  r: { filename: string; source_dir: string; event_type: string | null },
+  r: { filename: string; source_dir: string; event_type: string | null; camera_id?: number | null },
   opts: QueueFilterOpts,
 ): boolean {
+  if (opts.cameraId && r.camera_id !== opts.cameraId) return false;
   const q = opts.search?.trim().toLowerCase() ?? '';
   if (q && !r.filename.toLowerCase().includes(q)) return false;
   const ro = isRoSource(r.source_dir);
@@ -127,6 +130,7 @@ export class QueueService {
       locked: Boolean(r.locked),
       remote_complete: r.remote_complete,
       is_ro: ro,
+      camera_id: r.camera_id ?? null,
       held,
       stranded,
     };
@@ -136,6 +140,10 @@ export class QueueService {
     page?: number;
     perPage?: number;
     search?: string;
+    cameraId?: number;
+    driving?: boolean;
+    parking?: boolean;
+    ro?: boolean;
     scope?: SyncScope | null;
     otherScope?: SyncScope | null;
   }) {
@@ -146,6 +154,26 @@ export class QueueService {
     if (opts.search?.trim()) {
       clauses.push('filename LIKE ?');
       params.push(`%${opts.search.trim()}%`);
+    }
+    if (opts.cameraId) {
+      clauses.push('camera_id = ?');
+      params.push(opts.cameraId);
+    }
+    const driving = opts.driving !== false;
+    const parking = opts.parking !== false;
+    const ro = opts.ro !== false;
+    if (!driving || !parking || !ro) {
+      if (!driving && !parking && !ro) {
+        clauses.push('1 = 0');
+      } else {
+        const isRoSql = "upper(replace(source_dir, '\\', '/')) LIKE '%/RO/%'";
+        const notRoSql = "upper(replace(source_dir, '\\', '/')) NOT LIKE '%/RO/%'";
+        const kindParts: string[] = [];
+        if (ro) kindParts.push(`(${isRoSql})`);
+        if (parking) kindParts.push(`(event_type = 'parking' AND ${notRoSql})`);
+        if (driving) kindParts.push(`((event_type IS NULL OR event_type != 'parking') AND ${notRoSql})`);
+        clauses.push(kindParts.length === 1 ? kindParts[0] : `(${kindParts.join(' OR ')})`);
+      }
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const total = (this.db.sqlite.prepare(`SELECT COUNT(*) AS n FROM download_queue ${where}`).get(...params) as { n: number }).n;
@@ -166,8 +194,8 @@ export class QueueService {
 
   listDays(opts: QueueFilterOpts): QueueDaySummaryDto[] {
     const rows = this.db.sqlite
-      .prepare('SELECT filename, source_dir, event_type, state, remote_size FROM download_queue')
-      .all() as Array<{ filename: string; source_dir: string; event_type: string | null; state: string; remote_size: number | null }>;
+      .prepare('SELECT filename, source_dir, event_type, state, remote_size, camera_id FROM download_queue')
+      .all() as Array<{ filename: string; source_dir: string; event_type: string | null; state: string; remote_size: number | null; camera_id: number | null }>;
     const byDay = new Map<string, QueueDaySummaryDto>();
     for (const r of rows) {
       if (matchesQueueRowFilter(r, opts)) accumulateDaySummary(byDay, r);

@@ -6,17 +6,16 @@ import { firstValueFrom } from 'rxjs';
 import type {
   ArchiveCaptureGroupDto,
   ArchiveDayDetailDto,
-  CameraVehicleDto,
   JourneyListItemDto,
 } from '@viofosync/shared';
 import { formatClockHm } from '../../core/format';
+import { VehiclesStore } from '../../core/vehicles.store';
 import { VsTagComponent, VsTooltipDirective } from '../../shared/ui';
 import { ArchiveCaptureListComponent } from '../archive/archive-capture-list.component';
 import { resolveMissingJourneyLabels } from '../archive/journey-labels';
 import { JourneyMapComponent } from '../archive/journey-map.component';
 import {
   applySeekTimestamp,
-  fetchCameraVehicles,
   filterCapturesForJourney,
   findActiveAndNextCapture,
   resolveJourneyStartCaptureKey,
@@ -44,7 +43,7 @@ import { CollagePlayerComponent } from '../player/collage-player.component';
             <h1 class="text-sm font-semibold">Journeys</h1>
             <vs-tag severity="secondary" [value]="String(filteredJourneys().length)" tooltip="Matching GPS driving journeys" />
           </div>
-          @if (vehicles().length > 1) {
+          @if (vehiclesStore.vehicles().length > 1) {
             <select
               [ngModel]="selectedVehicleId()"
               (ngModelChange)="selectVehicle($event)"
@@ -53,22 +52,33 @@ import { CollagePlayerComponent } from '../player/collage-player.component';
               aria-label="Filter by vehicle"
             >
               <option [ngValue]="null">All vehicles</option>
-              @for (v of vehicles(); track v.id) {
+              @for (v of vehiclesStore.vehicles(); track v.id) {
                 <option [ngValue]="v.id">{{ v.name }}</option>
               }
             </select>
           }
         </div>
 
-        <input
-          type="text"
-          [ngModel]="searchQuery()"
-          (ngModelChange)="searchQuery.set($event)"
-          placeholder="Filter by place or date..."
-          class="vs-input w-full"
-          vsTooltip="Filter journeys by start/end location or YYYY-MM-DD date"
-          aria-label="Filter journeys"
-        />
+        <div class="flex items-center gap-2">
+          <input
+            type="text"
+            [ngModel]="searchQuery()"
+            (ngModelChange)="searchQuery.set($event)"
+            placeholder="Filter by place or date..."
+            class="vs-input flex-1 min-w-0"
+            vsTooltip="Filter journeys by start/end location or YYYY-MM-DD date"
+            aria-label="Filter journeys"
+          />
+          <button
+            type="button"
+            (click)="onlyIncidents.update((v) => !v)"
+            vsTooltip="Show only journeys containing braking anomalies"
+            class="shrink-0 rounded-lg px-2.5 py-1.5 text-[11px] font-medium border cursor-pointer"
+            [class]="onlyIncidents() ? 'border-[var(--vs-danger)] bg-[var(--vs-danger)]/20 text-[var(--vs-danger)]' : 'border-[var(--vs-border)] text-[var(--vs-muted)] hover:text-[var(--vs-fg)]'"
+          >
+            Incidents
+          </button>
+        </div>
 
         <div class="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2 pr-0.5 max-h-[420px] lg:max-h-none">
           @if (loading()) {
@@ -189,13 +199,14 @@ import { CollagePlayerComponent } from '../player/collage-player.component';
 })
 export class JourneysComponent implements OnInit {
   private readonly http = inject(HttpClient);
+  readonly vehiclesStore = inject(VehiclesStore);
   @ViewChild(CollagePlayerComponent) private player?: CollagePlayerComponent;
 
   readonly journeys = signal<JourneyListItemDto[]>([]);
   readonly loading = signal(true);
   readonly loadingDetail = signal(false);
   readonly searchQuery = signal('');
-  readonly vehicles = signal<CameraVehicleDto[]>([]);
+  readonly onlyIncidents = signal(false);
   readonly selectedVehicleId = signal<number | null>(null);
   readonly selectedJourney = signal<JourneyListItemDto | null>(null);
   readonly activeDayDetail = signal<ArchiveDayDetailDto | null>(null);
@@ -212,11 +223,12 @@ export class JourneysComponent implements OnInit {
 
   readonly filteredJourneys = computed(() => {
     const q = this.searchQuery().trim().toLowerCase();
-    const list = this.journeys();
-    if (!q) return list;
-    return list.filter((j) =>
-      `${j.day} ${j.start_label ?? ''} ${j.end_label ?? ''}`.toLowerCase().includes(q),
-    );
+    const inc = this.onlyIncidents();
+    return this.journeys().filter((j) => {
+      if (inc && j.anomaly_count === 0) return false;
+      if (!q) return true;
+      return `${j.day} ${j.start_label ?? ''} ${j.end_label ?? ''}`.toLowerCase().includes(q);
+    });
   });
 
   readonly journeyCaptures = computed<ArchiveCaptureGroupDto[]>(() => {
@@ -233,7 +245,7 @@ export class JourneysComponent implements OnInit {
   readonly journeyAnomalies = computed(() => this.journeyCaptures().flatMap((c) => c.anomalies));
 
   async ngOnInit(): Promise<void> {
-    this.vehicles.set(await fetchCameraVehicles(this.http));
+    void this.vehiclesStore.load();
     await this.loadJourneys();
   }
 

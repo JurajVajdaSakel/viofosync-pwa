@@ -5,17 +5,20 @@ import {
   ForbiddenException,
   Get,
   Inject,
+  Optional,
   Param,
   Post,
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { SYNC_SCOPES, type SyncScope } from '@viofosync/shared';
+import type { CameraVehicleDto, SyncScope } from '@viofosync/shared';
+import { SYNC_SCOPES } from '@viofosync/shared';
 import { CsrfGuard, SessionGuard } from '../auth/auth.guards.js';
 import { SettingsService } from '../config/settings.service.js';
 import { HubService } from '../hub/hub.service.js';
 import { NovatekService } from '../novatek/novatek.service.js';
 import { CameraConnectionCoordinator } from '../cameras/coordinator.service.js';
+import { CamerasService } from '../cameras/cameras.service.js';
 import { DbService } from '../db/db.service.js';
 import { QueueService } from './queue.service.js';
 import { SyncWorkerService } from './sync-worker.service.js';
@@ -31,6 +34,7 @@ export class QueueController {
     @Inject(DbService) private readonly db: DbService,
     @Inject(NovatekService) private readonly novatek: NovatekService,
     @Inject(CameraConnectionCoordinator) private readonly coordinator: CameraConnectionCoordinator,
+    @Optional() @Inject(CamerasService) private readonly cameras?: CamerasService,
   ) {}
 
   @Get('sync/status')
@@ -45,17 +49,29 @@ export class QueueController {
     return { ok: true };
   }
 
+  private parseCameraId(raw?: string): number | undefined {
+    return raw && /^\d+$/.test(raw) ? Number(raw) : undefined;
+  }
+
   @Get('queue')
   listQueue(
     @Query('page') page = '1',
     @Query('per_page') perPage = '100',
     @Query('search') search?: string,
+    @Query('driving') driving = 'true',
+    @Query('parking') parking = 'true',
+    @Query('ro') ro = 'true',
+    @Query('camera_id') cameraId?: string,
   ) {
     const { scope, otherScope } = this.worker.getActiveScopes();
     return this.queue.listPage({
       page: Number(page),
       perPage: Number(perPage),
       search,
+      driving: driving !== 'false',
+      parking: parking !== 'false',
+      ro: ro !== 'false',
+      cameraId: this.parseCameraId(cameraId),
       scope,
       otherScope,
     });
@@ -67,6 +83,7 @@ export class QueueController {
     @Query('driving') driving = 'true',
     @Query('parking') parking = 'true',
     @Query('ro') ro = 'true',
+    @Query('camera_id') cameraId?: string,
   ) {
     return {
       days: this.queue.listDays({
@@ -74,6 +91,7 @@ export class QueueController {
         driving: driving !== 'false',
         parking: parking !== 'false',
         ro: ro !== 'false',
+        cameraId: this.parseCameraId(cameraId),
       }),
     };
   }
@@ -85,6 +103,7 @@ export class QueueController {
     @Query('driving') driving = 'true',
     @Query('parking') parking = 'true',
     @Query('ro') ro = 'true',
+    @Query('camera_id') cameraId?: string,
   ) {
     const { scope, otherScope } = this.worker.getActiveScopes();
     return {
@@ -95,6 +114,7 @@ export class QueueController {
         driving: driving !== 'false',
         parking: parking !== 'false',
         ro: ro !== 'false',
+        cameraId: this.parseCameraId(cameraId),
         scope,
         otherScope,
       }),
@@ -173,48 +193,61 @@ export class QueueController {
     return { ok: true, updated: this.queue.setLocked(body?.filenames ?? [], false) };
   }
 
+  private async deleteOneQueuedRow(
+    r: { filename: string; source_dir: string; recorded_at: number | null; locked: number; camera_id: number | null },
+    opts: { force: boolean; defaultDeleteRo: boolean; globalCandidates: string[]; vehicleMap: ReadonlyMap<number, CameraVehicleDto> },
+  ): Promise<{ deleted: true } | { deleted: false; reason: string }> {
+    if (r.locked && !opts.force) return { deleted: false, reason: 'locked' };
+    const veh = r.camera_id ? opts.vehicleMap.get(r.camera_id) : undefined;
+    const vehCandidates = veh ? this.coordinator.orderCandidates(veh.address_primary, veh.address_fallback) : [];
+    const candidates = vehCandidates.length > 0 ? vehCandidates : opts.globalCandidates;
+    if (candidates.length === 0) return { deleted: false, reason: 'no camera address configured' };
+
+    const isRo = r.source_dir.replace(/\\/g, '/').toUpperCase().includes('/RO/');
+    const localPath = this.queue.destPathFor(r.filename, r.recorded_at ?? 0, isRo);
+    try {
+      const { result: deletedOk } = await this.coordinator.withFailover(candidates, (addr) =>
+        this.novatek.deleteRemoteVerified(addr, r.source_dir, localPath, {
+          roAllowed: (veh ? veh.delete_ro_after_download : opts.defaultDeleteRo) && opts.force,
+        }),
+      );
+      if (!deletedOk) return { deleted: false, reason: 'camera refused delete' };
+      this.db.sqlite.prepare("UPDATE download_queue SET state = 'gone' WHERE filename = ?").run(r.filename);
+      return { deleted: true };
+    } catch (err) {
+      if (err instanceof ForbiddenException) return { deleted: false, reason: err.message };
+      return { deleted: false, reason: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   @Post('queue/delete-camera')
   @UseGuards(CsrfGuard)
   async deleteCamera(@Body() body: { filenames?: string[]; force?: boolean }) {
     const filenames = body?.filenames ?? [];
     if (filenames.length === 0) return { ok: true, deleted: 0, refused: [] };
     const snap = this.settings.get();
-    const candidates = this.coordinator.orderCandidates(
+    const globalCandidates = this.coordinator.orderCandidates(
       snap.ADDRESS,
       snap.ADDRESS_FALLBACK,
       this.hub.lastState.dashcam_online ? this.hub.lastState.dashcam_address : null,
     );
-    if (candidates.length === 0) throw new BadRequestException('No camera ADDRESS configured');
-
-    const rows = this.db.queryByJsonList<{ filename: string; source_dir: string; recorded_at: number | null; locked: number }>(
-      'SELECT filename, source_dir, recorded_at, locked FROM download_queue WHERE filename IN (SELECT value FROM json_each(?))',
+    const vehicleMap = new Map((this.cameras?.list() ?? []).map((v) => [v.id, v]));
+    const rows = this.db.queryByJsonList<{ filename: string; source_dir: string; recorded_at: number | null; locked: number; camera_id: number | null }>(
+      'SELECT filename, source_dir, recorded_at, locked, camera_id FROM download_queue WHERE filename IN (SELECT value FROM json_each(?))',
       filenames,
     );
     const refused: Array<{ filename: string; reason: string }> = [];
     let deleted = 0;
 
     for (const r of rows) {
-      if (r.locked && !body.force) {
-        refused.push({ filename: r.filename, reason: 'locked' });
-        continue;
-      }
-      const isRo = r.source_dir.replace(/\\/g, '/').toUpperCase().includes('/RO/');
-      const localPath = this.queue.destPathFor(r.filename, r.recorded_at ?? 0, isRo);
-      try {
-        await this.coordinator.withFailover(candidates, (addr) =>
-          this.novatek.deleteRemoteVerified(addr, r.source_dir, localPath, {
-            roAllowed: snap.DELETE_RO_AFTER_DOWNLOAD && Boolean(body.force),
-          }),
-        );
-        this.db.sqlite.prepare("UPDATE download_queue SET state = 'gone' WHERE filename = ?").run(r.filename);
-        deleted += 1;
-      } catch (err) {
-        if (err instanceof ForbiddenException) {
-          refused.push({ filename: r.filename, reason: err.message });
-        } else {
-          refused.push({ filename: r.filename, reason: err instanceof Error ? err.message : String(err) });
-        }
-      }
+      const res = await this.deleteOneQueuedRow(r, {
+        force: Boolean(body.force),
+        defaultDeleteRo: snap.DELETE_RO_AFTER_DOWNLOAD,
+        globalCandidates,
+        vehicleMap,
+      });
+      if (res.deleted) deleted += 1;
+      else refused.push({ filename: r.filename, reason: res.reason });
     }
     this.queue.emitQueueChanged();
     return { ok: true, deleted, refused };

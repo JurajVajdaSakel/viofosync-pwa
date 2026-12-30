@@ -5,14 +5,13 @@ import { ConfigModule } from '../config/config.module.js';
 import { DbModule } from '../db/db.module.js';
 import { EditorModule } from '../editor/editor.module.js';
 import { HubModule } from '../hub/hub.module.js';
-import { EncoderProbeService } from './encoder-probe.service.js';
 import { ExportsController } from './exports.controller.js';
 import { ExportsService } from './exports.service.js';
 
 @Module({
   imports: [ConfigModule, DbModule, AuthModule, HubModule, ArchiveModule, EditorModule],
   controllers: [ExportsController],
-  providers: [EncoderProbeService, ExportsService],
+  providers: [ExportsService],
   exports: [ExportsService],
 })
 export class ExportsModule {}

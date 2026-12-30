@@ -27,7 +27,7 @@ import { EditorService } from '../editor/editor.service.js';
 import { parseGpxFile } from '../gps/journeys.js';
 import type { GpsPoint } from '../gps/mp4-gps.js';
 import { HubService } from '../hub/hub.service.js';
-import { resolveMediaBinary } from '../media/derive.service.js';
+import { resolveMediaBinary } from '../common/media-binary.js';
 import { NotifyService } from '../notify/notify.service.js';
 import { EncoderProbeService } from './encoder-probe.service.js';
 import {
@@ -171,7 +171,7 @@ export class ExportsService implements OnModuleInit {
   private lookupClipsSpan(clipIds: readonly number[]): { day: string; minTs: number; maxEndTs: number } | null {
     if (clipIds.length === 0) return null;
     const rows = this.db.queryByJsonList<{ day: string; timestamp: number; dur: number }>(
-      `SELECT substr(COALESCE(group_name, date(timestamp, 'unixepoch', 'localtime')), 1, 10) AS day,
+      `SELECT COALESCE(day_key, date(timestamp, 'unixepoch', 'localtime')) AS day,
               timestamp,
               COALESCE(duration_s, 60) AS dur
        FROM clip_index
@@ -283,7 +283,11 @@ export class ExportsService implements OnModuleInit {
     return { inTs, outTs };
   }
 
-  private resolveSource(row: ExportJobRow, availableEncoders: ReadonlySet<string>): ResolvedExportSource {
+  private resolveSource(
+    row: ExportJobRow,
+    availableEncoders: ReadonlySet<string>,
+    hasAss = false,
+  ): ResolvedExportSource {
     const spec = row.spec_json ? (JSON.parse(row.spec_json) as StoredSpec) : {};
     const parsedIds = parseClipIds(row.clip_ids);
     const span = !spec.day && parsedIds.length > 0 ? this.lookupClipsSpan(parsedIds) : null;
@@ -307,6 +311,7 @@ export class ExportsService implements OnModuleInit {
       gpsPoints: this.collectDayGpsPoints(dayRows),
       anomalies: detail.captures.flatMap((c) => c.anomalies),
       availableEncoders,
+      hasAss,
     };
   }
 
@@ -329,7 +334,7 @@ export class ExportsService implements OnModuleInit {
     this.hub.broadcast({ type: 'export_changed', data: { job_id: row.id, state: 'running' } });
 
     try {
-      const source = this.resolveSource(row, new Set(detected.encoders));
+      const source = this.resolveSource(row, new Set(detected.encoders), Boolean(detected.has_ass));
       const compiled = await compileSegments(ffprobe, source);
       if (compiled.segments.length === 0) throw new Error('No source video clips overlap the export window');
 
@@ -351,7 +356,7 @@ export class ExportsService implements OnModuleInit {
         const tmpMp4 = path.join(outDir, `${row.id}.part.mp4`);
         await renderExportVideo(ffmpeg, source, compiled, 'mp4_h264', tmpMp4, outDir, callbacks);
         callbacks.onProgress(0.96, 'packaging_zip');
-        packageEvidenceZip(partPath, tmpMp4, source, outDir);
+        await packageEvidenceZip(partPath, tmpMp4, source, outDir);
       } else {
         await renderExportVideo(ffmpeg, source, compiled, source.preset, partPath, outDir, callbacks);
       }
@@ -440,6 +445,7 @@ export class ExportsService implements OnModuleInit {
     const job = this.getJob(id);
     if (job.state === 'running' || job.state === 'paused') this.cancelJob(id);
     if (job.output_path) safeUnlinkFile(job.output_path);
+    this.db.sqlite.prepare('DELETE FROM share_links WHERE export_job_id = ?').run(id);
     const res = this.db.sqlite.prepare('DELETE FROM export_jobs WHERE id = ?').run(id);
     this.hub.broadcast({ type: 'export_changed', data: { job_id: id, state: 'deleted' } });
     return { deleted: res.changes > 0 };

@@ -7,6 +7,7 @@ import type {
   SearchCaptureHitDto,
 } from '@viofosync/shared';
 import { SettingsService } from '../config/settings.service.js';
+import { DbService } from '../db/db.service.js';
 import { GeocodeService } from '../gps/geocode.service.js';
 import { haversineMeters } from '../gps/mp4-gps.js';
 import { ArchiveService } from './archive.service.js';
@@ -96,7 +97,69 @@ export class ArchiveSearchService {
     @Inject(ArchiveService) private readonly archive: ArchiveService,
     @Inject(SettingsService) private readonly settings: SettingsService,
     @Inject(GeocodeService) private readonly geocode: GeocodeService,
+    @Inject(DbService) private readonly db: DbService,
   ) {}
+
+  private daysMatchingSpeed(minSpeedMps: number): Set<string> {
+    const rows = this.db.sqlite
+      .prepare('SELECT DISTINCT day_key FROM journey_summaries WHERE max_speed_mps >= ?')
+      .all(minSpeedMps) as Array<{ day_key: string }>;
+    return new Set(rows.map((r) => r.day_key));
+  }
+
+  private daysMatchingAnomaly(anomaly: string): Set<string> {
+    const rows = this.db.sqlite
+      .prepare(
+        `SELECT DISTINCT COALESCE(c.day_key, date(c.timestamp, 'unixepoch', 'localtime')) AS dk
+         FROM clip_anomalies a
+         JOIN clip_index c ON c.id = a.clip_id
+         WHERE a.kind = ?`,
+      )
+      .all(anomaly) as Array<{ dk: string }>;
+    return new Set(rows.map((r) => r.dk));
+  }
+
+  private daysMatchingText(query: string): Set<string> {
+    const like = `%${query.trim()}%`;
+    const hitDays = new Set<string>();
+    const jRows = this.db.sqlite
+      .prepare(
+        `SELECT DISTINCT day_key FROM journey_summaries
+         WHERE COALESCE(start_label, '') LIKE ? OR COALESCE(end_label, '') LIKE ?`,
+      )
+      .all(like, like) as Array<{ day_key: string }>;
+    for (const r of jRows) hitDays.add(r.day_key);
+    const cRows = this.db.sqlite
+      .prepare(
+        `SELECT DISTINCT COALESCE(day_key, date(timestamp, 'unixepoch', 'localtime')) AS dk
+         FROM clip_index WHERE basename LIKE ?`,
+      )
+      .all(like) as Array<{ dk: string }>;
+    for (const r of cRows) hitDays.add(r.dk);
+    return hitDays;
+  }
+
+  private narrowCandidateDays(days: string[], params: SearchQueryParams, ctx: SearchContext): string[] {
+    if (days.length === 0) return [];
+    const hasSummaries = Boolean(this.db.sqlite.prepare('SELECT 1 FROM journey_summaries LIMIT 1').get());
+    let allowed = new Set(days);
+
+    if (ctx.minSpeedMps > 0 && hasSummaries) {
+      const sSet = this.daysMatchingSpeed(ctx.minSpeedMps);
+      allowed = new Set([...allowed].filter((d) => sSet.has(d)));
+    }
+    if (ctx.anomaly && allowed.size > 0) {
+      const aSet = this.daysMatchingAnomaly(ctx.anomaly);
+      allowed = new Set([...allowed].filter((d) => aSet.has(d)));
+    }
+    if (ctx.qLower && !ctx.namedMatches.length && !ctx.tileMatches.length && allowed.size > 0) {
+      const hitDays = this.daysMatchingText(params.q ?? '');
+      if (hitDays.size > 0 || hasSummaries) {
+        allowed = new Set([...allowed].filter((d) => hitDays.has(d)));
+      }
+    }
+    return days.filter((d) => allowed.has(d));
+  }
 
   search(params: SearchQueryParams): GlobalSearchResultDto {
     const query = (params.q ?? '').trim();
@@ -110,9 +173,10 @@ export class ArchiveSearchService {
       namedMatches: qLower ? this.settings.get().LOCATIONS.filter((l) => l.name.toLowerCase().includes(qLower)) : [],
       tileMatches: qLower ? this.geocode.searchCachedTiles(query) : [],
     };
-    const days = this.archive
+    const dateFiltered = this.archive
       .listAllDayKeys()
       .filter((d) => (!params.from || d >= params.from) && (!params.to || d <= params.to));
+    const days = this.narrowCandidateDays(dateFiltered, params, ctx);
 
     const journeys: ArchiveJourneyDto[] = [];
     const captures: SearchCaptureHitDto[] = [];

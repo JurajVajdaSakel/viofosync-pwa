@@ -30,6 +30,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: npm ci
       - run: node scripts/verify-agentic-invariants.mjs
+      - run: npx --yes fallow@3.54.0 dead-code --quiet && npx --yes fallow@3.54.0 architecture --quiet
       - run: npm run build
       - run: npm run typecheck
       - run: npm test

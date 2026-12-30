@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ArchiveCaptureGroupDto, ArchiveJourneyDto } from '@viofosync/shared';
-import { resolveEditorShortcut } from './editor-shortcuts';
+import { resolveEditorShortcut, runEditorShortcut } from './editor-shortcuts';
 import { createDefaultBlurBox, interpolateTelemetryAt, resolveCaptureAtTimestamp } from './editor-telemetry';
 import { buildFilmstripTracks, buildSpeedCurvePoints } from './editor-timeline-helpers';
 
@@ -32,6 +32,35 @@ describe('resolveEditorShortcut', () => {
     ).toBeNull();
     expect(resolveEditorShortcut({ key: 's', metaKey: true })).toBeNull();
     expect(resolveEditorShortcut({ key: 's', ctrlKey: true })).toBeNull();
+  });
+
+  it('maps J/K/L shuttle keys and dispatches them cleanly', () => {
+    expect(resolveEditorShortcut({ key: 'j' })).toBe('shuttle_back');
+    expect(resolveEditorShortcut({ key: 'K' })).toBe('shuttle_stop');
+    expect(resolveEditorShortcut({ key: 'l' })).toBe('shuttle_fwd');
+
+    const calls: string[] = [];
+    const noop = () => {};
+    const ctx = {
+      togglePlay: noop,
+      shuttleBack: () => calls.push('back'),
+      shuttleStop: () => calls.push('stop'),
+      shuttleForward: () => calls.push('fwd'),
+      markIn: noop,
+      markOut: noop,
+      splitAtPlayhead: noop,
+      cycleMainCamera: noop,
+      cycleLayout: noop,
+      toggleMute: noop,
+      addBlurBox: noop,
+      stepSeconds: noop,
+      zoomBy: noop,
+      toggleHelp: noop,
+    };
+    runEditorShortcut('shuttle_back', ctx);
+    runEditorShortcut('shuttle_stop', ctx);
+    runEditorShortcut('shuttle_fwd', ctx);
+    expect(calls).toEqual(['back', 'stop', 'fwd']);
   });
 });
 

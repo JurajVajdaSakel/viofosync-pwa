@@ -18,7 +18,6 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { EXPORT_PRESETS, getExportPresetSpec } from '@viofosync/shared';
 import { CsrfGuard, SessionGuard } from '../auth/auth.guards.js';
 import { streamFileWithByteRange } from '../common/byte-range.js';
-import { SettingsService } from '../config/settings.service.js';
 import { ExportsService } from './exports.service.js';
 
 function parseJobId(raw: string): number {
@@ -32,7 +31,6 @@ function parseJobId(raw: string): number {
 export class ExportsController {
   constructor(
     @Inject(ExportsService) private readonly exportsSvc: ExportsService,
-    @Inject(SettingsService) private readonly settings: SettingsService,
   ) {}
 
   @Get('presets')

@@ -1,6 +1,4 @@
-import type { HttpClient } from '@angular/common/http';
-import { firstValueFrom } from 'rxjs';
-import type { ArchiveCaptureGroupDto, ArchiveJourneyDto, CameraVehicleDto } from '@viofosync/shared';
+import type { ArchiveCaptureGroupDto, ArchiveJourneyDto } from '@viofosync/shared';
 
 export type {
   ArchiveJourneyDto,
@@ -30,15 +28,6 @@ export function applySeekTimestamp(
   const cap = caps.find((c) => ts >= c.key_ts && ts <= c.key_ts + c.duration_s);
   if (cap) setActiveKey(cap.key_ts);
   setCurrentTs(ts);
-}
-
-export async function fetchCameraVehicles(http: HttpClient): Promise<CameraVehicleDto[]> {
-  try {
-    const res = await firstValueFrom(http.get<{ cameras: CameraVehicleDto[] }>('/api/cameras'));
-    return res.cameras;
-  } catch {
-    return [];
-  }
 }
 
 export function filterCapturesForJourney(

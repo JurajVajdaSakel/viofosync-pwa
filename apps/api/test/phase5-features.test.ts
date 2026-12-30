@@ -81,6 +81,14 @@ describe('Phase 5: vehicles, viewfinder, expiring shares, Web Push & webhooks', 
       event: 'export_done', title: 'Ready', message: 'Clip done', instance: 'Viofo', timestamp: 1,
     });
     expect(JSON.parse(discord!.body)).toMatchObject({ username: 'Viofo', content: '**Ready**\nClip done' });
+
+    const ntfy = formatWebhookRequest('https://ntfy.sh/viofosync-alerts', {
+      event: 'ro_synced', title: 'RO Event', message: 'Impact clip saved', instance: 'Civic', timestamp: 1,
+    });
+    expect(ntfy!.headers['Content-Type']).toBe('text/plain; charset=utf-8');
+    expect(ntfy!.headers.Title).toBe('RO Event');
+    expect(ntfy!.body).toBe('[Civic] Impact clip saved');
+
     expect(formatWebhookRequest('file:///etc/passwd', {
       event: 'test', title: 'x', message: 'y', instance: 'z', timestamp: 1,
     })).toBeNull();
@@ -171,6 +179,13 @@ describe('Phase 5: vehicles, viewfinder, expiring shares, Web Push & webhooks', 
     const vfBad = await activeApp.inject({ method: 'GET', url: '/api/camera/viewfinder/status?path=../secret', headers: { cookie } });
     expect(vfBad.statusCode).toBe(400);
 
+    // Viewfinder IPv6 wrapping and HTTP port stripping
+    const { ViewfinderService } = await import('../src/novatek/viewfinder.service.js');
+    const vfSvc = activeApp.get(ViewfinderService);
+    const buildUrl = (vfSvc as unknown as { buildRtspUrlFor: (h: string, p: string) => string }).buildRtspUrlFor.bind(vfSvc);
+    expect(buildUrl('::1', 'xxxx.mov')).toBe('rtsp://[::1]/xxxx.mov');
+    expect(buildUrl('127.0.0.1:9191', 'xxxx.mov')).toBe('rtsp://127.0.0.1/xxxx.mov');
+
     // 3. Expiring Share Links (hash-only DB storage, inline 206 no-count, attachment max_downloads=1, revoke)
     const exportsSvc = activeApp.get(ExportsService);
     const db = activeApp.get(DbService);
@@ -212,6 +227,17 @@ describe('Phase 5: vehicles, viewfinder, expiring shares, Web Push & webhooks', 
     // Revoke returns 404
     await activeApp.inject({ method: 'DELETE', url: `/api/shares/${shareId}`, headers: { cookie, 'x-csrf-token': csrf } });
     expect((await activeApp.inject({ method: 'GET', url: `/api/shares/public/${token}` })).statusCode).toBe(404);
+
+    // Deleting an export job removes its share_links rows
+    const shareCreate2 = await activeApp.inject({
+      method: 'POST',
+      url: `/api/exports/${jobId}/share`,
+      headers: { cookie, 'x-csrf-token': csrf },
+      payload: { ttl_hours: 24 },
+    });
+    expect(shareCreate2.statusCode).toBe(201);
+    await activeApp.inject({ method: 'DELETE', url: `/api/exports/${jobId}`, headers: { cookie, 'x-csrf-token': csrf } });
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM share_links WHERE export_job_id = ?').get(jobId)).toEqual({ n: 0 });
 
     // 4. Reject non-HTTP(S) Web Push endpoint and verify webhook test delivery
     const badSub = await activeApp.inject({

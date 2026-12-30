@@ -2,7 +2,7 @@
 name: nestjs-fastify-sqlite-nas
 description: >-
   Use when building or modifying the ViofoSync v3 NestJS 12 + Fastify backend
-  (`apps/api`), Drizzle ORM + better-sqlite3 schema/migrations, native 206
+  (`apps/api`), direct better-sqlite3 schema/migrations, native 206
   byte-range video streaming, MQTT Home Assistant discovery, Web Push/webhooks,
   multi-vehicle cameras table, or Synology NAS Docker packaging/upgrades.
 ---
@@ -17,7 +17,7 @@ description: >-
 2. **Database & v2 -> v3 Seamless Migration**:
    - Open a **single persistent** `better-sqlite3` connection at `/config/viofosync.db` with `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 30000;`.
    - Warn at startup if `/config` sits on NFS/CIFS/SMB (`statfs` / `/proc/mounts` check).
-   - Before running additive v3 Drizzle migrations (`cameras`, `editor_projects`, `share_links`, `clip_anomalies`, `clip_waveforms`) on an existing v2 DB, copy a timestamped backup `viofosync.db.v2.bak` atomically so rollback takes 30 seconds.
+   - Before running additive v3 SQLite migrations (`cameras`, `editor_projects`, `share_links`, `clip_anomalies`, `clip_waveforms`, `journey_summaries`) in `apps/api/src/db/migrator.ts` on an existing v2 DB, copy a backup `viofosync.db.v2.bak` atomically so rollback takes 30 seconds.
    - Never use unbounded `IN (?, ?, ...)` clauses; use `json_each(?)` or temp tables for large sets (`> 999` items).
 3. **Auth, CSRF & Multi-Vehicle Safety**:
    - Keep `bcrypt` hash compatibility with existing v2 `config.json` `WEB_PASSWORD_HASH`.

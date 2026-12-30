@@ -188,8 +188,17 @@ describe('SyncWorker GPS triage, DELETE_AFTER_DOWNLOAD & .import-staging recover
     const archive = new ArchiveService(db, settings, hub, derive, geocode, camerasStub);
     const queue = new QueueService(db, settings, hub);
     const worker = new SyncWorkerService(settings, db, queue, archive, storage, novatek, coord, hub, logs, notifyStub);
+    const progressEvents: Array<{ speed_bps: number; eta_s: number | null }> = [];
+    const origBroadcast = hub.broadcast.bind(hub);
+    hub.broadcast = (ev) => {
+      if (ev.type === 'item_progress') progressEvents.push(ev.data);
+      origBroadcast(ev);
+    };
 
     await worker.runCycle();
+    expect(progressEvents.length).toBeGreaterThanOrEqual(1);
+    expect(progressEvents[0].speed_bps).toBeGreaterThan(0);
+    expect(progressEvents[0].eta_s).not.toBeNull();
 
     // Newest clip held while recording (2001=1)
     const newestRow = db.sqlite
@@ -258,5 +267,127 @@ describe('SyncWorker GPS triage, DELETE_AFTER_DOWNLOAD & .import-staging recover
     expect(rows).toEqual([{ basename: '2026_0315_150000_0009F.MP4' }]);
 
     db.onModuleDestroy();
+  });
+
+  it('skips sibling rear clips on geofence exclusion and rejects truncated downloads', async () => {
+    const frontBytes = buildBrakingMp4();
+    const rearBytes = Buffer.alloc(256, 0x55);
+    const truncBytes = Buffer.alloc(128, 0x33);
+
+    const files: Record<string, Buffer> = {
+      '/DCIM/Movie/2026_0315_120000_0001F.MP4': frontBytes,
+      '/DCIM/Movie/2026_0315_120001_0002R.MP4': rearBytes,
+      '/DCIM/Movie/2026_0315_130000_0003R.MP4': truncBytes,
+    };
+
+    const server = http.createServer((req, res) => {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (u.searchParams.get('cmd') === '3014') {
+        res.writeHead(200, { 'content-type': 'text/xml' });
+        res.end('<Function><Cmd>2001</Cmd><Status>0</Status></Function>');
+        return;
+      }
+      if (u.pathname === '/DCIM/Movie') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(
+          Object.keys(files)
+            .map((fp) => `<a href="${fp}"><b>${path.basename(fp)}</b></a><td align=right>1.00 MB`)
+            .join('\n'),
+        );
+        return;
+      }
+      if (u.pathname === '/DCIM/Movie/Parking' || u.pathname === '/DCIM/Movie/RO') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const data = files[u.pathname];
+      if (!data) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if (req.method === 'HEAD') {
+        const reportedLen = u.pathname.endsWith('0003R.MP4') ? 512 : data.length;
+        res.writeHead(200, { 'content-length': String(reportedLen) });
+        res.end();
+        return;
+      }
+      const range = req.headers.range;
+      if (range) {
+        const m = /^bytes=(\d+)-(\d+)$/.exec(range);
+        if (m) {
+          const s = Number(m[1]);
+          const e = Math.min(data.length - 1, Number(m[2]));
+          res.writeHead(206, { 'content-range': `bytes ${s}-${e}/${data.length}`, 'content-length': String(e - s + 1) });
+          res.end(data.subarray(s, e + 1));
+          return;
+        }
+      }
+      res.writeHead(200, { 'content-length': String(data.length) });
+      res.end(data);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    servers.push(server);
+    const port = (server.address() as AddressInfo).port;
+
+    const cfgDir = makeTmpDir('viofosync-geo-cfg-');
+    const recDir = makeTmpDir('viofosync-geo-rec-');
+    fs.writeFileSync(
+      path.join(cfgDir, 'config.json'),
+      JSON.stringify({
+        ADDRESS: `127.0.0.1:${port}`,
+        PRIMARY_GPS_TRIAGE: true,
+        LOCATIONS: [{ name: 'Home', lat: 43.6531, lon: -79.3832, radius_m: 300, exclude_recordings: true, is_home: true }],
+        ENABLE_SCHEDULED_SYNC: false,
+      }),
+    );
+
+    process.env.CONFIG_DIR = cfgDir;
+    process.env.RECORDINGS = recDir;
+    process.env.VIOFOSYNC_DISABLE_WORKERS = '1';
+
+    const settings = new SettingsService();
+    const db = new DbService();
+    const auth = new AuthService(settings);
+    const hub = new HubService(auth);
+    const logs = new LogsService(db, hub);
+    const coord = new CameraConnectionCoordinator();
+    const novatek = new NovatekService(coord);
+    const storage = new StorageService(settings, db);
+    const derive = new DeriveService(settings, db);
+    const geocode = new GeocodeService(db, settings, logs);
+    const archive = new ArchiveService(db, settings, hub, derive, geocode, { getDefaultId: () => 1 } as never);
+    const queue = new QueueService(db, settings, hub);
+    const worker = new SyncWorkerService(
+      settings, db, queue, archive, storage, novatek, coord, hub, logs,
+      { notifyEvent: async () => ({ webhook_sent: false, push_sent: 0 }) } as never,
+    );
+
+    await worker.runCycle();
+
+    const frontRow = db.sqlite.prepare("SELECT state, skip_reason FROM download_queue WHERE filename = '2026_0315_120000_0001F.MP4'").get() as { state: string; skip_reason: string };
+    const rearRow = db.sqlite.prepare("SELECT state, skip_reason FROM download_queue WHERE filename = '2026_0315_120001_0002R.MP4'").get() as { state: string; skip_reason: string };
+    expect(frontRow).toEqual({ state: 'skipped', skip_reason: 'geofence' });
+    expect(rearRow).toEqual({ state: 'skipped', skip_reason: 'geofence' });
+
+    const truncRow = db.sqlite.prepare("SELECT state, last_error FROM download_queue WHERE filename = '2026_0315_130000_0003R.MP4'").get() as { state: string; last_error: string };
+    expect(truncRow.state).toBe('failed');
+    expect(truncRow.last_error).toContain('incomplete download');
+    expect(fs.existsSync(path.join(recDir, '2026-03-15', '2026_0315_130000_0003R.MP4'))).toBe(false);
+
+    db.onModuleDestroy();
+  });
+
+  it('rejects import path traversal outside allowed directories', async () => {
+    const { ImportsController } = await import('../src/imports/imports.controller.js');
+    const cfgDir = makeTmpDir('viofosync-imp-cfg-');
+    const recDir = makeTmpDir('viofosync-imp-rec-');
+    process.env.CONFIG_DIR = cfgDir;
+    process.env.RECORDINGS = recDir;
+    const settings = new SettingsService();
+    const ctrl = new ImportsController(settings, {} as never, {} as never, {} as never);
+    await expect(ctrl.scan({ path: '/etc' })).rejects.toThrow(/outside allowed directories/);
+    await expect(ctrl.scan({ path: path.join(recDir, '..', 'escape') })).rejects.toThrow(/outside allowed directories/);
   });
 });

@@ -66,6 +66,8 @@ export class SettingsService {
     for (const key of EDITABLE_KEYS) {
       if (key === 'MQTT_PASSWORD') {
         out[key] = snap.MQTT_PASSWORD ? MASKED_SECRET : '';
+      } else if (key === 'WEBHOOK_URL') {
+        out[key] = snap.WEBHOOK_URL ? MASKED_SECRET : '';
       } else {
         out[key] = snap[key];
       }

@@ -38,6 +38,7 @@ export class WsProgressService implements OnDestroy {
 
   private ws: WebSocket | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts = 0;
   private closedManually = false;
 
   connect(): void {
@@ -48,7 +49,10 @@ export class WsProgressService implements OnDestroy {
     const ws = new WebSocket(url);
     this.ws = ws;
 
-    ws.onopen = () => this.connected.set(true);
+    ws.onopen = () => {
+      this.reconnectAttempts = 0;
+      this.connected.set(true);
+    };
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(String(ev.data)) as WsEvent;
@@ -57,18 +61,22 @@ export class WsProgressService implements OnDestroy {
         // Ignore malformed frame
       }
     };
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       this.ws = null;
       this.connected.set(false);
-      if (!this.closedManually) {
-        this.reconnectTimer = setTimeout(() => this.connect(), 3_000);
+      if (this.closedManually || ev.code === 4401 || ev.code === 4403) {
+        return;
       }
+      const delayMs = Math.min(30_000, 3_000 * 2 ** this.reconnectAttempts);
+      this.reconnectAttempts += 1;
+      this.reconnectTimer = setTimeout(() => this.connect(), delayMs);
     };
     ws.onerror = () => ws.close();
   }
 
   disconnect(): void {
     this.closedManually = true;
+    this.reconnectAttempts = 0;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -84,13 +92,23 @@ export class WsProgressService implements OnDestroy {
       case 'sync_status':
         this.syncStatus.set(msg.data);
         this.syncError.set(msg.data.error);
+        this.pruneCompletedProgress(msg.data.active_file);
         break;
       case 'sync_error':
         this.syncError.set(msg.data);
         this.syncStatus.update((s) => ({ ...s, error: msg.data }));
         break;
       case 'item_progress':
-        this.itemProgress.update((prev) => ({ ...prev, [msg.data.filename]: msg.data }));
+        if (msg.data.total_bytes > 0 && msg.data.bytes_done >= msg.data.total_bytes) {
+          this.itemProgress.update((prev) => {
+            if (!(msg.data.filename in prev)) return prev;
+            const next = { ...prev };
+            delete next[msg.data.filename];
+            return next;
+          });
+        } else {
+          this.itemProgress.update((prev) => ({ ...prev, [msg.data.filename]: msg.data }));
+        }
         break;
       case 'export_progress':
         this.exportProgress.update((prev) => ({ ...prev, [msg.data.job_id]: msg.data }));
@@ -113,6 +131,20 @@ export class WsProgressService implements OnDestroy {
         this.exportVersion.update((v) => v + 1);
         break;
     }
+  }
+
+  private pruneCompletedProgress(activeFile: string | null): void {
+    const cur = this.itemProgress();
+    let changed = false;
+    const next: Record<string, ItemProgressPayload> = {};
+    for (const [name, p] of Object.entries(cur)) {
+      if (name !== activeFile && p.total_bytes > 0 && p.bytes_done >= p.total_bytes) {
+        changed = true;
+        continue;
+      }
+      next[name] = p;
+    }
+    if (changed) this.itemProgress.set(next);
   }
 
   ngOnDestroy(): void {

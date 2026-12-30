@@ -79,13 +79,65 @@ export function buildEvidenceGeoJson(
   return JSON.stringify({ type: 'FeatureCollection', features }, null, 2) + '\n';
 }
 
-export function buildSha256SumsManifest(files: ReadonlyArray<{ name: string; filePath: string }>): string {
+export async function sha256File(filePath: string): Promise<string> {
+  const hash = crypto.createHash('sha256');
+  await new Promise<void>((resolve, reject) => {
+    const rs = fs.createReadStream(filePath);
+    rs.on('data', (chunk) => hash.update(chunk));
+    rs.once('end', resolve);
+    rs.once('error', reject);
+  });
+  return hash.digest('hex');
+}
+
+export async function buildSha256SumsManifest(
+  files: ReadonlyArray<{ name: string; filePath: string }>,
+): Promise<string> {
   const lines: string[] = [];
   for (const f of files) {
-    const hash = crypto.createHash('sha256').update(fs.readFileSync(f.filePath)).digest('hex');
+    const hash = await sha256File(f.filePath);
     lines.push(`${hash}  ${f.name}`);
   }
   return lines.join('\n') + (lines.length > 0 ? '\n' : '');
+}
+
+async function crc32AndSizeFile(filePath: string): Promise<{ crc: number; size: number }> {
+  let crc = 0;
+  let size = 0;
+  await new Promise<void>((resolve, reject) => {
+    const rs = fs.createReadStream(filePath);
+    rs.on('data', (chunk) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      crc = zlib.crc32(buf, crc);
+      size += buf.length;
+    });
+    rs.once('end', resolve);
+    rs.once('error', reject);
+  });
+  return { crc: crc >>> 0, size };
+}
+
+function writeChunk(ws: fs.WriteStream, buf: Buffer): Promise<void> {
+  if (ws.write(buf)) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onDrain = () => {
+      ws.off('error', onErr);
+      resolve();
+    };
+    const onErr = (err: Error) => {
+      ws.off('drain', onDrain);
+      reject(err);
+    };
+    ws.once('drain', onDrain);
+    ws.once('error', onErr);
+  });
+}
+
+async function pipeFileToWriteStream(ws: fs.WriteStream, filePath: string): Promise<void> {
+  const rs = fs.createReadStream(filePath);
+  for await (const chunk of rs) {
+    await writeChunk(ws, typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+  }
 }
 
 export interface ZipEntryInput {
@@ -94,73 +146,107 @@ export interface ZipEntryInput {
   content?: Buffer;
 }
 
+interface PreparedZipMeta {
+  nameBuf: Buffer;
+  method: number;
+  crc: number;
+  compLen: number;
+  rawLen: number;
+  inMemoryData: Buffer | null;
+}
+
+async function prepareZipEntry(entry: ZipEntryInput): Promise<PreparedZipMeta> {
+  const nameBuf = Buffer.from(entry.name, 'utf8');
+  const store = entry.name.toLowerCase().endsWith('.mp4');
+  if (store && entry.filePath && !entry.content) {
+    const stat = await crc32AndSizeFile(entry.filePath);
+    return { nameBuf, method: 0, crc: stat.crc, compLen: stat.size, rawLen: stat.size, inMemoryData: null };
+  }
+  const raw = entry.content ?? (await fs.promises.readFile(entry.filePath!));
+  const data = store ? raw : zlib.deflateRawSync(raw);
+  return { nameBuf, method: store ? 0 : 8, crc: zlib.crc32(raw) >>> 0, compLen: data.length, rawLen: raw.length, inMemoryData: data };
+}
+
+function buildLocalHeader(meta: PreparedZipMeta): Buffer {
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt16LE(0, 6);
+  local.writeUInt16LE(meta.method, 8);
+  local.writeUInt16LE(0, 10);
+  local.writeUInt16LE(0x5421, 12);
+  local.writeUInt32LE(meta.crc, 14);
+  local.writeUInt32LE(meta.compLen, 18);
+  local.writeUInt32LE(meta.rawLen, 22);
+  local.writeUInt16LE(meta.nameBuf.length, 26);
+  local.writeUInt16LE(0, 28);
+  return local;
+}
+
+function buildCentralHeader(meta: PreparedZipMeta, offset: number): Buffer {
+  const cd = Buffer.alloc(46);
+  cd.writeUInt32LE(0x02014b50, 0);
+  cd.writeUInt16LE(20, 4);
+  cd.writeUInt16LE(20, 6);
+  cd.writeUInt16LE(0, 8);
+  cd.writeUInt16LE(meta.method, 10);
+  cd.writeUInt16LE(0, 12);
+  cd.writeUInt16LE(0x5421, 14);
+  cd.writeUInt32LE(meta.crc, 16);
+  cd.writeUInt32LE(meta.compLen, 20);
+  cd.writeUInt32LE(meta.rawLen, 24);
+  cd.writeUInt16LE(meta.nameBuf.length, 28);
+  cd.writeUInt32LE(offset, 42);
+  return cd;
+}
+
 /**
- * Zero-dependency PKZIP writer using Node 24's built-in `zlib.crc32` &
- * `zlib.deflateRawSync`. Stores `.mp4` uncompressed (method 0) and deflates
- * metadata text (method 8). Stages atomically to `${outZipPath}.part`.
+ * Zero-dependency streaming PKZIP writer using Node 24's built-in `zlib.crc32` &
+ * `zlib.deflateRawSync`. Stores `.mp4` uncompressed (method 0) via streams so
+ * multi-GB 4K exports stay well under 2 MB RAM, and deflates metadata text
+ * (method 8). Stages atomically to `${outZipPath}.part`.
  */
-export function writeZipArchive(outZipPath: string, entries: readonly ZipEntryInput[]): void {
+export async function writeZipArchive(outZipPath: string, entries: readonly ZipEntryInput[]): Promise<void> {
   const tmpPath = `${outZipPath}.part`;
-  const parts: Buffer[] = [];
+  const ws = fs.createWriteStream(tmpPath);
   const centralDir: Buffer[] = [];
   let offset = 0;
 
-  for (const entry of entries) {
-    const nameBuf = Buffer.from(entry.name, 'utf8');
-    const raw = entry.content ?? fs.readFileSync(entry.filePath!);
-    const crc = zlib.crc32(raw) >>> 0;
-    const store = entry.name.toLowerCase().endsWith('.mp4');
-    const method = store ? 0 : 8;
-    const data = store ? raw : zlib.deflateRawSync(raw);
+  try {
+    for (const entry of entries) {
+      const meta = await prepareZipEntry(entry);
+      const local = buildLocalHeader(meta);
+      await writeChunk(ws, local);
+      await writeChunk(ws, meta.nameBuf);
+      if (meta.inMemoryData !== null) await writeChunk(ws, meta.inMemoryData);
+      else await pipeFileToWriteStream(ws, entry.filePath!);
+      centralDir.push(buildCentralHeader(meta, offset), meta.nameBuf);
+      offset += local.length + meta.nameBuf.length + meta.compLen;
+    }
 
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0, 6);
-    local.writeUInt16LE(method, 8);
-    local.writeUInt16LE(0, 10);
-    local.writeUInt16LE(0x5421, 12);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(data.length, 18);
-    local.writeUInt32LE(raw.length, 22);
-    local.writeUInt16LE(nameBuf.length, 26);
-    local.writeUInt16LE(0, 28);
-    parts.push(local, nameBuf, data);
+    const cdBuf = Buffer.concat(centralDir);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
 
-    const cd = Buffer.alloc(46);
-    cd.writeUInt32LE(0x02014b50, 0);
-    cd.writeUInt16LE(20, 4);
-    cd.writeUInt16LE(20, 6);
-    cd.writeUInt16LE(0, 8);
-    cd.writeUInt16LE(method, 10);
-    cd.writeUInt16LE(0, 12);
-    cd.writeUInt16LE(0x5421, 14);
-    cd.writeUInt32LE(crc, 16);
-    cd.writeUInt32LE(data.length, 20);
-    cd.writeUInt32LE(raw.length, 24);
-    cd.writeUInt16LE(nameBuf.length, 28);
-    cd.writeUInt16LE(0, 30);
-    cd.writeUInt16LE(0, 32);
-    cd.writeUInt16LE(0, 34);
-    cd.writeUInt16LE(0, 36);
-    cd.writeUInt32LE(0, 38);
-    cd.writeUInt32LE(offset, 42);
-    centralDir.push(cd, nameBuf);
-
-    offset += local.length + nameBuf.length + data.length;
+    await writeChunk(ws, cdBuf);
+    await writeChunk(ws, eocd);
+    await new Promise<void>((resolve, reject) => {
+      ws.once('finish', resolve);
+      ws.once('error', reject);
+      ws.end();
+    });
+    fs.renameSync(tmpPath, outZipPath);
+  } catch (err) {
+    ws.destroy();
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup failure
+    }
+    throw err;
   }
-
-  const cdBuf = Buffer.concat(centralDir);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
-  eocd.writeUInt32LE(cdBuf.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
-
-  fs.writeFileSync(tmpPath, Buffer.concat([...parts, cdBuf, eocd]));
-  fs.renameSync(tmpPath, outZipPath);
 }

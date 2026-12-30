@@ -82,9 +82,13 @@ export class LogsComponent implements OnInit {
     const seen = new Set<number>();
     const minNo =
       this.level() === 'DEBUG' ? 10 : this.level() === 'INFO' ? 20 : this.level() === 'ERROR' ? 40 : 30;
+    const loggerNeedle = this.loggerFilter().trim().toLowerCase();
+    const searchNeedle = this.search().trim().toLowerCase();
     const out: LogEntryDto[] = [];
     for (const e of [...this.ws.liveLogs(), ...this.entries()]) {
       if (seen.has(e.id) || e.levelno < minNo) continue;
+      if (loggerNeedle && !e.logger.toLowerCase().includes(loggerNeedle)) continue;
+      if (searchNeedle && !`${e.message} ${e.exc_text ?? ''}`.toLowerCase().includes(searchNeedle)) continue;
       seen.add(e.id);
       out.push(e);
     }

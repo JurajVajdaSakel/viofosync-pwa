@@ -281,7 +281,7 @@ export function validatePartialSettings(patch: Record<string, unknown>): Record<
     if (!EDITABLE_KEY_SET.has(key)) {
       throw new Error(`Unknown or read-only setting: ${key}`);
     }
-    if (key === 'MQTT_PASSWORD' && value === MASKED_SECRET) {
+    if ((key === 'MQTT_PASSWORD' || key === 'WEBHOOK_URL') && value === MASKED_SECRET) {
       continue;
     }
     out[key] = value;

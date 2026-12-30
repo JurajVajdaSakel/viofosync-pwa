@@ -13,6 +13,8 @@ import { AppModule } from './app.module.js';
 import { SettingsService } from './config/settings.service.js';
 import { HubService } from './hub/hub.service.js';
 
+const STATIC_EXT_RE = /\.(?:js|mjs|cjs|css|map|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|json|webmanifest|mp4|zip)$/i;
+
 @Catch(NotFoundException)
 class SpaNotFoundFilter implements ExceptionFilter {
   constructor(private readonly indexHtml: string) {}
@@ -22,7 +24,8 @@ class SpaNotFoundFilter implements ExceptionFilter {
     const req = ctx.getRequest<FastifyRequest>();
     const reply = ctx.getResponse<FastifyReply>();
     const urlPath = (req.url ?? '/').split('?')[0];
-    if (urlPath.startsWith('/api/')) {
+    const method = (req.method ?? 'GET').toUpperCase();
+    if (urlPath.startsWith('/api/') || (method !== 'GET' && method !== 'HEAD') || STATIC_EXT_RE.test(urlPath)) {
       return reply.code(404).send(exception.getResponse());
     }
     reply.header('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -50,8 +53,10 @@ function resolveWebDist(): string | null {
 }
 
 export async function createApp(): Promise<NestFastifyApplication> {
+  const trustProxy = process.env.TRUST_PROXY === '1' || process.env.TRUST_PROXY === 'true';
   const adapter = new FastifyAdapter({
     bodyLimit: 10 * 1024 * 1024,
+    trustProxy,
   });
   const app = await NestFactory.create<NestFastifyApplication>(AppModule, adapter, {
     logger: ['error', 'warn', 'log'],

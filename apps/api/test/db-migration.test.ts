@@ -63,13 +63,21 @@ describe('db migrations & scale safety', () => {
     expect(dbService.backedUpV2).toBe(true);
     expect(fs.existsSync(`${dbPath}.v2.bak`)).toBe(true);
 
-    const row = dbService.sqlite.prepare('SELECT basename, camera_id, event_kind FROM clip_index').get() as {
+    const row = dbService.sqlite.prepare('SELECT basename, camera_id, event_kind, day_key FROM clip_index').get() as {
       basename: string;
       camera_id: number | null;
       event_kind: string | null;
+      day_key: string | null;
     };
     expect(row.basename).toBe('2026_0315_120000_0001F.MP4');
     expect(row.camera_id).toBeNull();
+    expect(row.day_key).toBe('2026-03-15');
+
+    const indexes = (
+      dbService.sqlite.prepare("SELECT name FROM sqlite_master WHERE type='index'").all() as Array<{ name: string }>
+    ).map((i) => i.name);
+    expect(indexes).toContain('idx_clip_index_day');
+    expect(indexes).toContain('idx_clip_index_camera');
 
     // Ensure v3 tables exist
     const tables = (

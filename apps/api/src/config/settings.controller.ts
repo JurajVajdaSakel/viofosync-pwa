@@ -105,6 +105,7 @@ export class SettingsController {
   @UseGuards(CsrfGuard)
   changePassword(
     @Body() body: { current?: string; new_password?: string; logout_others?: boolean },
+    @Req() req: FastifyRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
   ) {
     if (!body?.current || !this.auth.checkPassword(body.current)) {
@@ -117,16 +118,17 @@ export class SettingsController {
     }
     if (body.logout_others) {
       this.settings.rotateSessionSecret('admin');
-      this.auth.issueSessionCookie(reply);
+      const token = this.auth.issueSessionCookie(reply, false, req);
+      return { ok: true, csrf: this.auth.issueCsrf(token) };
     }
     return { ok: true };
   }
 
   @Post('rotate-secret')
   @UseGuards(CsrfGuard)
-  rotateSecret(@Res({ passthrough: true }) reply: FastifyReply) {
+  rotateSecret(@Req() req: FastifyRequest, @Res({ passthrough: true }) reply: FastifyReply) {
     this.settings.rotateSessionSecret('admin');
-    this.auth.clearSessionCookie(reply);
+    this.auth.clearSessionCookie(reply, req);
     return { ok: true };
   }
 

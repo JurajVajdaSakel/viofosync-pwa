@@ -141,8 +141,26 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
   private anomalyMarkers: Marker[] = [];
   private endpointMarkers: Marker[] = [];
   private loaded = false;
+  private lastStyleKey = '';
 
   constructor() {
+    effect(() => {
+      const dark = this.theme.isDarkActive();
+      const online = this.theme.onlineMapTiles();
+      const key = `${dark}:${online}`;
+      if (!this.map || key === this.lastStyleKey) return;
+      this.lastStyleKey = key;
+      this.loaded = false;
+      this.map.setStyle(buildMapStyle(dark, online));
+      this.map.once('style.load', () => {
+        this.loaded = true;
+        this.puck?.remove();
+        this.puck = null;
+        this.renderRoutes(this.journeys(), this.selectedJourneyIndex());
+        this.renderStopsAndAnomalies(this.stops(), this.anomalies(), this.journeys(), this.selectedJourneyIndex());
+        this.updatePuck(this.currentTs());
+      });
+    });
     effect(() => {
       const j = this.journeys();
       const s = this.stops();
@@ -162,9 +180,12 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
   ngAfterViewInit(): void {
     if (!this.mapContainer?.nativeElement) return;
     try {
+      const dark = this.theme.isDarkActive();
+      const online = this.theme.onlineMapTiles();
+      this.lastStyleKey = `${dark}:${online}`;
       this.map = new MapLibreMap({
         container: this.mapContainer.nativeElement,
-        style: buildMapStyle(this.theme.isDarkActive(), true),
+        style: buildMapStyle(dark, online),
         center: [-79.38, 43.65],
         zoom: 11,
       });

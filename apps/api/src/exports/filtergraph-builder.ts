@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { BlurBox, CollageLayoutId, ExportPresetId, PipPosition, TimelineSegment } from '@viofosync/shared';
 import type { SizeTargetPlan } from './size-target.js';
+import { escapeFfmpegFilterPath } from './hud-subtitles.js';
 
 export interface ClipStreamInfo {
   width: number;
@@ -30,6 +31,7 @@ export interface ExportFilterGraphSpec {
   segments: CompiledExportSegment[];
   blurBoxes: readonly BlurBox[];
   filterSuffix?: string;
+  hudAssPath?: string;
 }
 
 export interface BuiltFilterGraph {
@@ -92,11 +94,12 @@ function fitFilter(w: number, h: number): string {
   return `scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1`;
 }
 
-function pipExpr(pos: PipPosition | undefined, pad = 16): string {
-  if (pos === 'top_left') return `${pad}:${pad}`;
-  if (pos === 'bottom_left') return `${pad}:H-h-${pad}`;
-  if (pos === 'bottom_right') return `W-w-${pad}:H-h-${pad}`;
-  return `W-w-${pad}:${pad}`;
+function pipOverlayCoords(pos: PipPosition | undefined, pad: number, stackIndex: number, insetH: number): string {
+  const dy = stackIndex * (insetH + 12);
+  if (pos === 'top_left') return `${pad}:${pad + dy}`;
+  if (pos === 'bottom_left') return `${pad}:H-h-${pad + dy}`;
+  if (pos === 'bottom_right') return `W-w-${pad}:H-h-${pad + dy}`;
+  return `W-w-${pad}:${pad + dy}`;
 }
 
 function applyBlurBoxes(
@@ -139,12 +142,15 @@ function layoutCellSizes(layout: CollageLayoutId, count: number, cw: number, ch:
   if (count <= 1) return [{ w: cw, h: ch }];
   if (layout === 'vertical_9_16') {
     const rowH = toEven(ch / count);
-    return Array.from({ length: count }, () => ({ w: cw, h: rowH }));
+    return Array.from({ length: count }, (_, i) => ({
+      w: cw,
+      h: i === count - 1 ? toEven(ch - rowH * (count - 1)) : rowH,
+    }));
   }
   if (layout === 'hero_split') {
-    if (count === 2) return [{ w: cw, h: toEven(ch * 0.6) }, { w: cw, h: toEven(ch * 0.4) }];
     const topH = toEven(ch * 0.6);
     const botH = toEven(ch - topH);
+    if (count === 2) return [{ w: cw, h: topH }, { w: cw, h: botH }];
     return [{ w: cw, h: topH }, { w: toEven(cw / 2), h: botH }, { w: toEven(cw / 2), h: botH }];
   }
   if (layout === 'cinema_asymmetric') {
@@ -169,14 +175,12 @@ function composePipOverlay(
 ): void {
   const insetW = toEven(cw * (seg.pipScale ?? 0.26));
   const insetH = toEven(ch * (seg.pipScale ?? 0.26));
-  const pos = pipExpr(seg.pipPosition);
   let cur = labels[0];
   for (let i = 1; i < labels.length; i++) {
     const pipL = `${outLabel}_pip${i}`;
     const next = i === labels.length - 1 ? outLabel : `${outLabel}_ov${i}`;
     const alpha = seg.pipOpacity !== undefined && seg.pipOpacity < 1 ? `,format=rgba,colorchannelmixer=aa=${seg.pipOpacity.toFixed(2)}` : '';
-    const dy = i > 1 ? insetH + 12 : 0;
-    const coords = pos.replace(':H-h-', `:H-h-${dy}-`).replace(':16', `:${16 + dy}`);
+    const coords = pipOverlayCoords(seg.pipPosition, 16, i - 1, insetH);
     filters.push(`[${labels[i]}]${fitFilter(insetW, insetH)}${alpha}[${pipL}]`);
     filters.push(`[${cur}][${pipL}]overlay=${coords}[${next}]`);
     cur = next;
@@ -272,13 +276,23 @@ export function buildExportFilterGraph(spec: ExportFilterGraphSpec): BuiltFilter
 
     const segOut = `seg${sIdx}`;
     composeSegmentLayout(seg, pieceLabels, segOut, spec.canvasW, spec.canvasH, filters);
-    segLabels.push(segOut);
+    if (spec.segments.length > 1) {
+      const normOut = `segn${sIdx}`;
+      filters.push(`[${segOut}]${fitFilter(spec.canvasW, spec.canvasH)},format=yuv420p[${normOut}]`);
+      segLabels.push(normOut);
+    } else {
+      segLabels.push(segOut);
+    }
   });
 
   let baseLabel = segLabels[0];
   if (segLabels.length > 1) {
     baseLabel = 'vbase';
     filters.push(`${segLabels.map((l) => `[${l}]`).join('')}concat=n=${segLabels.length}:v=1:a=0[${baseLabel}]`);
+  }
+  if (spec.hudAssPath) {
+    filters.push(`[${baseLabel}]ass='${escapeFfmpegFilterPath(spec.hudAssPath)}'[vhud]`);
+    baseLabel = 'vhud';
   }
   const videoMapLabel = appendPresetTail(spec.preset, baseLabel, spec.filterSuffix, filters);
   return { inputArgs, filterComplex: filters.join(';'), videoMapLabel };
@@ -302,13 +316,14 @@ export function buildPcmAudioArgs(segments: readonly CompiledExportSegment[], ou
   const filters: string[] = [];
   const aLabels: string[] = [];
   segments.forEach((seg, idx) => {
+    const dur = seg.durationS.toFixed(3);
     const primary = seg.pieces.find((p) => p.channel === seg.segment.mainChannel) ?? seg.pieces[0];
     if (!seg.segment.muted && primary && primary.hasAudio) {
-      inputArgs.push('-ss', primary.offsetS.toFixed(3), '-t', seg.durationS.toFixed(3), '-i', primary.clipPath);
-      filters.push(`[${idx}:a]aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo,asetpts=PTS-STARTPTS[a${idx}]`);
+      inputArgs.push('-ss', primary.offsetS.toFixed(3), '-t', dur, '-i', primary.clipPath);
+      filters.push(`[${idx}:a]aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo,apad=whole_dur=${dur},atrim=0:${dur},asetpts=PTS-STARTPTS[a${idx}]`);
     } else {
-      inputArgs.push('-f', 'lavfi', '-t', seg.durationS.toFixed(3), '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000');
-      filters.push(`[${idx}:a]aformat=sample_fmts=s16:channel_layouts=stereo,asetpts=PTS-STARTPTS[a${idx}]`);
+      inputArgs.push('-f', 'lavfi', '-t', dur, '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000');
+      filters.push(`[${idx}:a]aformat=sample_fmts=s16:channel_layouts=stereo,atrim=0:${dur},asetpts=PTS-STARTPTS[a${idx}]`);
     }
     aLabels.push(`[a${idx}]`);
   });

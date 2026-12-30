@@ -1,22 +1,24 @@
 import { HttpClient } from '@angular/common/http';
-import { ChangeDetectionStrategy, Component, OnInit, ViewChild, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnInit, ViewChild, computed, effect, inject, signal } from '@angular/core';
+import { Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import type {
   ArchiveCaptureGroupDto,
   ArchiveDayCardDto,
   ArchiveDayDetailDto,
   ArchiveJourneyDto,
-  CameraVehicleDto,
 } from '@viofosync/shared';
+import { VehiclesStore } from '../../core/vehicles.store';
+import { WsProgressService } from '../../core/ws-progress.service';
+import { VsMessageComponent } from '../../shared/ui';
 import { CollagePlayerComponent } from '../player/collage-player.component';
-import { ArchiveCaptureListComponent } from './archive-capture-list.component';
+import { ArchiveCaptureListComponent, type ArchiveBatchAction } from './archive-capture-list.component';
 import { ArchiveDaySidebarComponent } from './archive-day-sidebar.component';
 import { ArchiveJourneysPanelComponent } from './archive-journeys-panel.component';
 import { ArchiveSearchPanelComponent } from './archive-search-panel.component';
 import { JourneyMapComponent } from './journey-map.component';
 import {
   applySeekTimestamp,
-  fetchCameraVehicles,
   findActiveAndNextCapture,
   resolveJourneyStartCaptureKey,
 } from './map-types';
@@ -30,6 +32,7 @@ import {
     ArchiveSearchPanelComponent,
     CollagePlayerComponent,
     JourneyMapComponent,
+    VsMessageComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -40,21 +43,27 @@ import {
         (rescanRequested)="rescan()"
       />
 
+      @if (batchNotice()) {
+        <vs-message severity="info">{{ batchNotice() }}</vs-message>
+      }
+
       <div class="grid lg:grid-cols-12 gap-4">
         <div class="lg:col-span-3">
           <vs-archive-day-sidebar
-            [days]="days()"
+            [days]="visibleDays()"
             [selectedDay]="selectedDay()"
             [showDriving]="showDriving()"
             [showParking]="showParking()"
             [showRo]="showRo()"
-            [vehicles]="vehicles()"
+            [onlyIncidents]="onlyIncidents()"
+            [vehicles]="vehiclesStore.vehicles()"
             [selectedVehicleId]="selectedVehicleId()"
             (daySelected)="selectDay($event)"
             (vehicleSelected)="selectVehicle($event)"
             (toggleDriving)="toggleFilter('driving')"
             (toggleParking)="toggleFilter('parking')"
             (toggleRo)="toggleFilter('ro')"
+            (toggleIncidents)="onlyIncidents.update((v) => !v)"
           />
         </div>
 
@@ -96,9 +105,12 @@ import {
           </div>
 
           <vs-archive-capture-list
-            [captures]="captures()"
+            [captures]="visibleCaptures()"
             [activeKeyTs]="activeCapture()?.key_ts ?? null"
+            [selectedKeys]="selectedCaptureKeys()"
             (selected)="activeKeyTs.set($event)"
+            (toggleSelect)="toggleCaptureSelect($event)"
+            (batchAction)="handleBatchAction($event)"
           />
         </div>
       </div>
@@ -107,6 +119,9 @@ import {
 })
 export class ArchiveComponent implements OnInit {
   private readonly http = inject(HttpClient);
+  private readonly router = inject(Router);
+  private readonly ws = inject(WsProgressService);
+  readonly vehiclesStore = inject(VehiclesStore);
   @ViewChild(CollagePlayerComponent) private player?: CollagePlayerComponent;
 
   readonly days = signal<ArchiveDayCardDto[]>([]);
@@ -119,24 +134,48 @@ export class ArchiveComponent implements OnInit {
   readonly showDriving = signal(true);
   readonly showParking = signal(true);
   readonly showRo = signal(true);
+  readonly onlyIncidents = signal(false);
   readonly scanning = signal(false);
-  readonly vehicles = signal<CameraVehicleDto[]>([]);
   readonly selectedVehicleId = signal<number | null>(null);
+  readonly selectedCaptureKeys = signal<Set<number>>(new Set());
+  readonly batchNotice = signal<string | null>(null);
 
   readonly captures = computed(() => this.dayDetail()?.captures ?? []);
+  readonly visibleDays = computed(() =>
+    this.onlyIncidents()
+      ? this.days().filter((d) => d.anomaly_count > 0 || d.ro_count > 0)
+      : this.days(),
+  );
+  readonly visibleCaptures = computed(() =>
+    this.onlyIncidents()
+      ? this.captures().filter((c) => c.anomalies.length > 0 || c.kind === 'ro')
+      : this.captures(),
+  );
   private readonly capturePair = computed(() => findActiveAndNextCapture(this.captures(), this.activeKeyTs()));
   readonly activeCapture = computed<ArchiveCaptureGroupDto | null>(() => this.capturePair().active);
   readonly nextCapture = computed<ArchiveCaptureGroupDto | null>(() => this.capturePair().next);
   readonly allDayAnomalies = computed(() => this.captures().flatMap((c) => c.anomalies));
 
+  constructor() {
+    effect(() => {
+      const ver = this.ws.archiveVersion();
+      if (ver > 0) {
+        void this.loadDays();
+        const day = this.selectedDay();
+        if (day) void this.refreshDaySilent(day);
+      }
+    });
+  }
+
   async ngOnInit(): Promise<void> {
-    this.vehicles.set(await fetchCameraVehicles(this.http));
+    void this.vehiclesStore.load();
     await this.loadDays();
   }
 
   async selectVehicle(cameraId: number | null): Promise<void> {
     this.selectedVehicleId.set(cameraId);
     this.selectedDay.set(null);
+    this.selectedCaptureKeys.set(new Set());
     await this.loadDays();
   }
 
@@ -168,9 +207,23 @@ export class ArchiveComponent implements OnInit {
     await this.loadDays();
   }
 
+  private async refreshDaySilent(day: string): Promise<void> {
+    try {
+      const detail = await firstValueFrom(
+        this.http.get<ArchiveDayDetailDto>(`/api/archive/day/${encodeURIComponent(day)}`, {
+          params: this.archiveFilterParams(),
+        }),
+      );
+      if (this.selectedDay() === day) this.dayDetail.set(detail);
+    } catch {
+      // Non-fatal
+    }
+  }
+
   async selectDay(day: string): Promise<void> {
     this.selectedDay.set(day);
     this.selectedJourneyIndex.set(null);
+    this.selectedCaptureKeys.set(new Set());
     const detail = await firstValueFrom(
       this.http.get<ArchiveDayDetailDto>(`/api/archive/day/${encodeURIComponent(day)}`, {
         params: this.archiveFilterParams(),
@@ -180,6 +233,63 @@ export class ArchiveComponent implements OnInit {
     const firstKey = detail.captures[0]?.key_ts ?? null;
     this.activeKeyTs.set(firstKey);
     this.currentTs.set(firstKey);
+  }
+
+  toggleCaptureSelect(keyTs: number): void {
+    this.selectedCaptureKeys.update((prev) => {
+      const next = new Set(prev);
+      if (next.has(keyTs)) next.delete(keyTs);
+      else next.add(keyTs);
+      return next;
+    });
+  }
+
+  async handleBatchAction(action: ArchiveBatchAction): Promise<void> {
+    if (action === 'clear') {
+      this.selectedCaptureKeys.set(new Set());
+      return;
+    }
+    const keys = this.selectedCaptureKeys();
+    const selectedCaps = this.captures().filter((c) => keys.has(c.key_ts));
+    if (selectedCaps.length === 0) return;
+    const clipIds = selectedCaps.flatMap((c) => Object.values(c.slots).map((s) => s?.id).filter((id): id is number => Boolean(id)));
+    const day = this.selectedDay();
+
+    if (action === 'editor' && day) {
+      const minTs = Math.min(...selectedCaps.map((c) => c.key_ts));
+      await this.router.navigate(['/editor'], { queryParams: { day, ts: minTs } });
+      return;
+    }
+    if (action === 'lock' || action === 'unlock') {
+      const res = await firstValueFrom(this.http.post<{ updated: number }>('/api/archive/clips/lock', { clip_ids: clipIds, locked: action === 'lock' }));
+      this.batchNotice.set(`${action === 'lock' ? 'Locked' : 'Unlocked'} ${res.updated} clip(s).`);
+      if (day) await this.refreshDaySilent(day);
+      return;
+    }
+    if (action === 'delete') {
+      if (!window.confirm(`Delete ${clipIds.length} clip(s) from ${selectedCaps.length} capture(s)? Locked clips are refused.`)) return;
+      const res = await firstValueFrom(this.http.post<{ deleted: number; refused: number }>('/api/archive/clips/delete', { clip_ids: clipIds }));
+      this.batchNotice.set(`Deleted ${res.deleted} clip(s); refused ${res.refused}.`);
+      this.selectedCaptureKeys.set(new Set());
+      await this.loadDays();
+      if (day) await this.refreshDaySilent(day);
+      return;
+    }
+    if (action === 'proxy') {
+      let built = 0;
+      for (const cap of selectedCaps) {
+        const primaryId = cap.slots.front?.id ?? Object.values(cap.slots)[0]?.id;
+        if (!primaryId) continue;
+        try {
+          const res = await firstValueFrom(this.http.post<{ has_proxy: boolean }>(`/api/archive/clip/${primaryId}/proxy`, {}));
+          if (res.has_proxy) built += 1;
+        } catch {
+          // Continue batch
+        }
+      }
+      this.batchNotice.set(`Built ${built} 540p scrub proxy file(s).`);
+      if (day) await this.refreshDaySilent(day);
+    }
   }
 
   updateJourneyLabels(journeys: ArchiveJourneyDto[]): void {

@@ -13,8 +13,10 @@ import {
 } from '../src/exports/evidence-bundle.js';
 import {
   buildExportFilterGraph,
+  buildPcmAudioArgs,
   computeMaxCanvasSize,
 } from '../src/exports/filtergraph-builder.js';
+import { buildHudAssSubtitles, escapeFfmpegFilterPath } from '../src/exports/hud-subtitles.js';
 import { computeSizeTargetPlan } from '../src/exports/size-target.js';
 
 describe('encoder selection golden commands', () => {
@@ -115,7 +117,7 @@ describe('filtergraph max-resolution & multi-layout invariants', () => {
 });
 
 describe('evidence bundle SRT, CSV, SHA-256 & PKZIP', () => {
-  it('formats SRT subtitles, CSV, SHA256SUMS manifest, and valid PKZIP structure', () => {
+  it('formats SRT subtitles, CSV, SHA256SUMS manifest, and valid PKZIP structure', async () => {
     const pts = [
       { ts: 1000, lat: 43.65, lon: -79.38, speedMps: 15, bearing: 90 },
       { ts: 1001, lat: 43.6502, lon: -79.3798, speedMps: 18, bearing: 91 },
@@ -133,11 +135,11 @@ describe('evidence bundle SRT, CSV, SHA-256 & PKZIP', () => {
       const f2 = path.join(dir, 'telemetry.srt');
       fs.writeFileSync(f1, Buffer.from('FAKE_MP4_BYTES_123456'));
       fs.writeFileSync(f2, srt);
-      const manifest = buildSha256SumsManifest([{ name: 'video.mp4', filePath: f1 }, { name: 'telemetry.srt', filePath: f2 }]);
+      const manifest = await buildSha256SumsManifest([{ name: 'video.mp4', filePath: f1 }, { name: 'telemetry.srt', filePath: f2 }]);
       expect(manifest).toMatch(/^[a-f0-9]{64} {2}video\.mp4/m);
 
       const zipPath = path.join(dir, 'evidence.zip');
-      writeZipArchive(zipPath, [
+      await writeZipArchive(zipPath, [
         { name: 'video.mp4', filePath: f1 },
         { name: 'telemetry.srt', filePath: f2 },
         { name: 'SHA256SUMS.txt', content: Buffer.from(manifest) },
@@ -202,5 +204,97 @@ describe('multi-capture spanning segment compilation', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('ASS telemetry HUD, concat normalization, PiP coords & audio apad', () => {
+  it('generates ASS HUD subtitles for km and miles across segments, and returns null when disabled', () => {
+    const pts = [
+      { ts: 1000, lat: 43.65, lon: -79.38, speedMps: 15, bearing: 90 },
+      { ts: 1010, lat: 43.652, lon: -79.378, speedMps: 20, bearing: 90 },
+    ];
+    const segs = [
+      { startOffsetS: 0, durationS: 2, segment: { startTs: 1000 } },
+      { startOffsetS: 2, durationS: 2, segment: { startTs: 1010 } },
+    ];
+    expect(
+      buildHudAssSubtitles({
+        points: pts,
+        segments: segs,
+        hud: { enabled: false, showSpeed: true, showTimestamp: true, showCoords: false, showMiniTrace: false, units: 'km' },
+        canvasW: 1920,
+        canvasH: 1080,
+      }),
+    ).toBeNull();
+
+    const kmAss = buildHudAssSubtitles({
+      points: pts,
+      segments: segs,
+      hud: { enabled: true, showSpeed: true, showTimestamp: true, showCoords: true, showMiniTrace: false, units: 'km' },
+      canvasW: 1920,
+      canvasH: 1080,
+    })!;
+    expect(kmAss).toContain('PlayResX: 1920');
+    expect(kmAss).toContain('54 km/h');
+    expect(kmAss).toContain('72 km/h');
+    expect(kmAss).toContain('43.65000, -79.38000');
+
+    const miAss = buildHudAssSubtitles({
+      points: pts,
+      segments: segs,
+      hud: { enabled: true, showSpeed: true, showTimestamp: false, showCoords: false, showMiniTrace: false, units: 'miles' },
+      canvasW: 1280,
+      canvasH: 720,
+    })!;
+    expect(miAss).toContain('34 mph');
+    expect(miAss).toContain('45 mph');
+    expect(escapeFfmpegFilterPath("/tmp/a'b[1]:c.ass")).toBe("/tmp/a\\'b\\[1\\]\\:c.ass");
+  });
+
+  it('orders ASS HUD before VAAPI hwupload, normalizes concat segments, computes clean PiP offsets, and pads audio', () => {
+    const ast = createDefaultProjectAst(100, 120, 'front', 'rear');
+    const segments = [
+      {
+        segment: { ...ast.segments[0], id: 's1', startTs: 100, endTs: 110, layout: 'hero_split' as const },
+        startOffsetS: 0,
+        durationS: 10,
+        pieces: [
+          { channel: 'front', clipPath: '/a/f.mp4', offsetS: 0, durationS: 10, hasAudio: true },
+          { channel: 'rear', clipPath: '/a/r.mp4', offsetS: 0, durationS: 10, hasAudio: false },
+        ],
+      },
+      {
+        segment: { ...ast.segments[0], id: 's2', startTs: 110, endTs: 120, layout: 'dual_pip' as const, pipPosition: 'bottom_left' as const },
+        startOffsetS: 10,
+        durationS: 10,
+        pieces: [
+          { channel: 'front', clipPath: '/a/f.mp4', offsetS: 10, durationS: 10, hasAudio: true },
+          { channel: 'rear', clipPath: '/a/r.mp4', offsetS: 10, durationS: 10, hasAudio: false },
+          { channel: 'interior', clipPath: '/a/i.mp4', offsetS: 10, durationS: 10, hasAudio: false },
+        ],
+      },
+    ];
+    const graph = buildExportFilterGraph({
+      preset: 'mp4_h264',
+      canvasW: 1280,
+      canvasH: 720,
+      segments,
+      blurBoxes: [],
+      filterSuffix: 'format=nv12,hwupload',
+      hudAssPath: '/tmp/job.part.ass',
+    });
+
+    expect(graph.filterComplex).toContain(',format=yuv420p[segn0]');
+    expect(graph.filterComplex).toContain(',format=yuv420p[segn1]');
+    expect(graph.filterComplex).toContain('overlay=16:H-h-16');
+    expect(graph.filterComplex).toContain('overlay=16:H-h-214');
+    expect(graph.filterComplex).not.toContain('H-h--');
+    const assIdx = graph.filterComplex.indexOf("ass='/tmp/job.part.ass'");
+    const vaapiIdx = graph.filterComplex.indexOf('format=nv12,hwupload');
+    expect(assIdx).toBeGreaterThan(-1);
+    expect(vaapiIdx).toBeGreaterThan(assIdx);
+
+    const pcmArgs = buildPcmAudioArgs(segments, '/tmp/out.wav').join(' ');
+    expect(pcmArgs).toContain('apad=whole_dur=10.000,atrim=0:10.000');
   });
 });

@@ -2,21 +2,21 @@
 
 Welcome to **ViofoSync**, a self-hosted web app for syncing, browsing, mapping, editing, and exporting multi-channel Viofo dashcam recordings over Wi-Fi.
 
-Currently on **v3 (100% Node.js / TypeScript monorepo: Angular 22 PWA + PrimeNG 22 + Tailwind v4 + NestJS 12/Fastify + Drizzle/better-sqlite3)**; architecture in [docs/ARCHITECTURE_V3.md](docs/ARCHITECTURE_V3.md) and Synology NAS upgrade guide in [docs/SYNOLOGY_UPGRADE.md](docs/SYNOLOGY_UPGRADE.md).
+Currently on **v3 (100% Node.js / TypeScript monorepo: Angular 22 PWA + Tailwind v4 + NestJS 12/Fastify + better-sqlite3)**; architecture in [docs/ARCHITECTURE_V3.md](docs/ARCHITECTURE_V3.md) and Synology NAS upgrade guide in [docs/SYNOLOGY_UPGRADE.md](docs/SYNOLOGY_UPGRADE.md).
 
 ## Antigravity Workspace Plugin (`.agents/plugins/viofosync/`)
 
 All project customizations are packaged as a single Git-tracked plugin:
 
-- **Always-On Rules**: `.agents/plugins/viofosync/rules/AGENTS.md` — Novatek hardware safety, Synology NAS / Docker compatibility, Angular 22 PWA + PrimeNG 22 + Tailwind v4 standards, NestJS 12 + Fastify + FFmpeg media invariants, and phase-gate discipline.
+- **Always-On Rules**: `.agents/plugins/viofosync/rules/AGENTS.md` — Novatek hardware safety, Synology NAS / Docker compatibility, Angular 22 PWA + Tailwind v4 standards, NestJS 12 + Fastify + FFmpeg media invariants, and phase-gate discipline.
 - **MCP Servers**: `.agents/plugins/viofosync/mcp_config.json` — `viofosync_angular-cli` and `viofosync_fallow` (both secret-free).
 - **Deterministic Lifecycle Hooks**: `.agents/plugins/viofosync/hooks.json` — guards `.env`/`.dev.vars`, blocks `bypassSecurityTrust*`, blocks external CDN tags in HTML, guards all 9 `DESTRUCTIVE_CMDS` in `packages/shared/src/novatek.ts`, gates `docker push` / force-push / destructive Novatek HTTP calls, and runs `scripts/verify-agentic-invariants.mjs` on turn stop.
 - **Domain Skills** (`.agents/plugins/viofosync/skills/`):
   - `viofo-novatek-protocol` — Novatek netapp HTTP commands, MP4 `moov`/`GPS ` binary parsing, `RangeReader` triage, deceleration anomalies, RTSP viewfinder, and failover coordinator.
   - `multicam-video-ffmpeg` — 3-channel sync engine, 540p scrub proxies, collage layouts, single-pass `jellyfin-ffmpeg7` hardware exports, size targets, GIF/WebP, 3CH snapshots, and evidence ZIPs.
-  - `angular-primeng-pwa` — Angular 22 Zoneless/Signals, PrimeNG v22 Aura + Tailwind v4, MapLibre GL JS, NGSW offline shell, Web Share API, and WCAG 2.2 AA.
-  - `nestjs-fastify-sqlite-nas` — NestJS 12 + Fastify native `206` streaming (no nginx), Drizzle + `better-sqlite3`, v2 -> v3 auto-migration, MQTT/Web Push, and Synology NAS Docker.
-- **Installed Ecosystem Skills** (`.agents/skills/` via `skills.sh`): `angular-developer`, `angular-component`, `angular-best-practices-primeng`, `nestjs-best-practices`, `drizzle-orm-patterns`, `ffmpeg`, and `tailwind-design-system`.
+  - `angular-tailwind-pwa` — Angular 22 Zoneless/Signals, Tailwind v4 + custom `vs-*` UI components, MapLibre GL JS, NGSW offline shell, Web Share API, and WCAG 2.2 AA.
+  - `nestjs-fastify-sqlite-nas` — NestJS 12 + Fastify native `206` streaming (no nginx), direct `better-sqlite3`, v2 -> v3 auto-migration, MQTT/Web Push, and Synology NAS Docker.
+- **Installed Ecosystem Skills** (`.agents/skills/` via `skills.sh`): `angular-developer`, `nestjs-best-practices`, `ffmpeg`, and `tailwind-design-system`.
 
 ## Fallow Task Matrix
 

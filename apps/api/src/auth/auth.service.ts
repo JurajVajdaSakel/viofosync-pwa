@@ -55,7 +55,13 @@ export function parseCookieHeader(header: string | undefined): Record<string, st
     if (eq < 0) continue;
     const k = part.slice(0, eq).trim();
     const v = part.slice(eq + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    if (k) {
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch {
+        out[k] = v;
+      }
+    }
   }
   return out;
 }
@@ -105,19 +111,27 @@ export class AuthService {
     return signTimed(payload, this.settings.get().SESSION_SECRET, 'viofosync.session');
   }
 
-  issueSessionCookie(reply: FastifyReply, withoutPassword = false): string {
+  private isSecureRequest(req?: FastifyRequest): boolean {
+    if (!req) return false;
+    const xfProto = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim().toLowerCase();
+    return req.protocol === 'https' || xfProto === 'https';
+  }
+
+  issueSessionCookie(reply: FastifyReply, withoutPassword = false, req?: FastifyRequest): string {
     const token = this.issueSessionToken(withoutPassword);
+    const secure = this.isSecureRequest(req) ? '; Secure' : '';
     reply.header(
       'Set-Cookie',
-      `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; Max-Age=${SESSION_MAX_AGE_S}; HttpOnly; SameSite=Lax`,
+      `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; Max-Age=${SESSION_MAX_AGE_S}; HttpOnly; SameSite=Lax${secure}`,
     );
     return token;
   }
 
-  clearSessionCookie(reply: FastifyReply): void {
+  clearSessionCookie(reply: FastifyReply, req?: FastifyRequest): void {
+    const secure = this.isSecureRequest(req) ? '; Secure' : '';
     reply.header(
       'Set-Cookie',
-      `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`,
+      `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure}`,
     );
   }
 

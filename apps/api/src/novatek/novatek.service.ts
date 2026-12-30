@@ -199,7 +199,7 @@ export class FileRangeReader implements ByteRangeReader {
   async read(start: number, length: number): Promise<Buffer> {
     if (length <= 0 || start >= this.fileSize) return Buffer.alloc(0);
     const toRead = Math.min(length, this.fileSize - start);
-    const buf = Buffer.allocUnsafe(toRead);
+    const buf = Buffer.alloc(toRead);
     const bytesRead = fs.readSync(this.fd, buf, 0, toRead, start);
     return buf.subarray(0, bytesRead);
   }
@@ -336,8 +336,7 @@ export class NovatekService {
     }
   }
 
-  async readSettings(address: string, modelOverride?: string) {
-    const info = await this.readInfo(address);
+  async readSettingsWithInfo(address: string, info: CameraInfoDto, modelOverride?: string) {
     const model = modelOverride ?? info.model;
     const cameraTag = info.camera_tag;
     const pairs = await this.readStatusPairs(address);
@@ -373,8 +372,17 @@ export class NovatekService {
     return { model, camera_tag: cameraTag, recording, settings };
   }
 
-  async writableCatalog(address: string, modelOverride?: string): Promise<CameraCatalogDto> {
-    const snap = await this.readSettings(address, modelOverride);
+  async readSettings(address: string, modelOverride?: string) {
+    const info = await this.readInfo(address);
+    return this.readSettingsWithInfo(address, info, modelOverride);
+  }
+
+  async writableCatalogWithInfo(
+    address: string,
+    info: CameraInfoDto,
+    modelOverride?: string,
+  ): Promise<CameraCatalogDto> {
+    const snap = await this.readSettingsWithInfo(address, info, modelOverride);
     const currentByCmd = new Map(snap.settings.map((s) => [s.cmd, s]));
     const commands = getModelCommands(snap.model);
     const items: CameraCatalogDto['settings'] = [];
@@ -404,6 +412,11 @@ export class NovatekService {
       recording: snap.recording,
       settings: items,
     };
+  }
+
+  async writableCatalog(address: string, modelOverride?: string): Promise<CameraCatalogDto> {
+    const info = await this.readInfo(address);
+    return this.writableCatalogWithInfo(address, info, modelOverride);
   }
 
   async setSetting(address: string, keyOrCmd: string | number, value: string | number) {
@@ -568,12 +581,28 @@ export class NovatekService {
     return zones;
   }
 
-  async readGeofence(address: string, refs: ReadonlyArray<[number, number]> = []): Promise<CameraGeofenceDto> {
-    const info = await this.readInfo(address);
+  async readGeofenceWithInfo(
+    address: string,
+    info: CameraInfoDto,
+    refs: ReadonlyArray<[number, number]> = [],
+  ): Promise<CameraGeofenceDto> {
     const cmd = this.geofenceCmdFor(info.model);
     if (cmd === null) return { supported: false, zones: [] };
     const zones = this.parseZones(await this.sendTags(address, cmd), refs);
     return zones ? { supported: true, zones } : { supported: false, zones: [] };
+  }
+
+  async readGeofence(address: string, refs: ReadonlyArray<[number, number]> = []): Promise<CameraGeofenceDto> {
+    const info = await this.readInfo(address);
+    return this.readGeofenceWithInfo(address, info, refs);
+  }
+
+  async readOverview(address: string, refs: ReadonlyArray<[number, number]> = []) {
+    const info = await this.readInfo(address);
+    const catalog = await this.writableCatalogWithInfo(address, info);
+    const gps = await this.readGps(address, refs);
+    const geofence = await this.readGeofenceWithInfo(address, info, refs);
+    return { info, catalog, gps, geofence };
   }
 
   private async resolveGeofenceTarget(address: string, zone: number): Promise<number> {
@@ -830,6 +859,14 @@ export class NovatekService {
           // Ignore
         }
         throw err;
+      }
+      if ((headerLen > 0 && written !== headerLen) || (expected > 0 && written < expected)) {
+        try {
+          fs.unlinkSync(partPath);
+        } catch {
+          // Ignore
+        }
+        throw new Error(`incomplete download: got ${written} of ${headerLen || expected} bytes`);
       }
       fs.renameSync(partPath, destPath);
       return written;

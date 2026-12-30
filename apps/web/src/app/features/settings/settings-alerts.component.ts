@@ -4,6 +4,13 @@ import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 import { VsButtonComponent, VsTooltipDirective } from '../../shared/ui';
 
+const WEBHOOK_EVENT_OPTIONS: ReadonlyArray<{ id: string; label: string }> = [
+  { id: 'ro_synced', label: 'RO clip synced' },
+  { id: 'anomaly_detected', label: 'Hard braking / anomaly' },
+  { id: 'export_done', label: 'Export finished' },
+  { id: 'disk_critical', label: 'Disk nearly full' },
+];
+
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
@@ -29,6 +36,22 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
         vsTooltip="Outgoing webhook URL notified on RO clips, braking anomalies, exports, and low disk"
         class="vs-input w-full"
       />
+      <div class="flex flex-col gap-1 text-xs">
+        <div class="flex flex-wrap items-center gap-3">
+          @for (ev of eventOptions; track ev.id) {
+            <label class="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                [checked]="isEventSelected(ev.id)"
+                (change)="toggleEvent(ev.id, $any($event.target).checked)"
+                class="h-3.5 w-3.5 accent-[var(--vs-accent)]"
+              />
+              <span>{{ ev.label }}</span>
+            </label>
+          }
+        </div>
+        <span class="text-[11px] text-[var(--vs-muted)]">Leave all unchecked to notify on every event.</span>
+      </div>
       <div class="flex flex-wrap items-center gap-2">
         @if (pushSupported()) {
           <vs-button
@@ -58,9 +81,24 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
 export class SettingsAlertsComponent implements OnInit {
   private readonly http = inject(HttpClient);
   readonly webhookUrl = model<string>('');
+  readonly webhookEvents = model<string[]>([]);
   readonly pushSupported = signal(false);
   readonly pushActive = signal(false);
   readonly notifyMsg = signal<string | null>(null);
+  readonly eventOptions = WEBHOOK_EVENT_OPTIONS;
+
+  isEventSelected(id: string): boolean {
+    return this.webhookEvents().includes(id);
+  }
+
+  toggleEvent(id: string, checked: boolean): void {
+    this.webhookEvents.update((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return [...next];
+    });
+  }
 
   async ngOnInit(): Promise<void> {
     const supported =

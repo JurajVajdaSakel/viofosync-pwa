@@ -33,9 +33,9 @@ export class LogsService {
     if (this.writes % 200 === 0) {
       this.db.sqlite
         .prepare(
-          'DELETE FROM app_log WHERE id NOT IN (SELECT id FROM app_log ORDER BY id DESC LIMIT ?)',
+          'DELETE FROM app_log WHERE id < (SELECT id FROM app_log ORDER BY id DESC LIMIT 1 OFFSET ?)',
         )
-        .run(MAX_LOG_ROWS);
+        .run(MAX_LOG_ROWS - 1);
     }
 
     const entry: LogEntryDto = {

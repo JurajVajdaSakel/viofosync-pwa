@@ -2,7 +2,7 @@
   "name": "viofosync",
   "displayName": "ViofoSync",
   "version": "3.0.0",
-  "description": "ViofoSync workspace plugin: Novatek dashcam safety rules, Synology NAS & FFmpeg hardware-acceleration invariants, Angular 22 + PrimeNG + NestJS full-stack TypeScript standards, Fallow + Angular CLI MCP servers, deterministic lifecycle hooks, and domain skills.",
+  "description": "ViofoSync workspace plugin: Novatek dashcam safety rules, Synology NAS & FFmpeg hardware-acceleration invariants, Angular 22 + Tailwind v4 + NestJS + better-sqlite3 full-stack TypeScript standards, Fallow + Angular CLI MCP servers, deterministic lifecycle hooks, and domain skills.",
   "repository": "https://github.com/RobXYZ/viofosync",
   "suggestedPrompts": [
     "Design or modify a 3-channel collage export or single-pass FFmpeg hardware-accelerated filtergraph",

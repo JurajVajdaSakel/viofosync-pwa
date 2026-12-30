@@ -227,5 +227,48 @@ describe('Archive 2.0, DeriveService (real FFmpeg), Journeys & Global Search', (
     expect(fs.existsSync(derive.proxyPath(clip1.id))).toBe(false);
     expect(db.prepare('SELECT COUNT(*) AS n FROM derive_queue WHERE clip_id = ?').get(clip1.id)).toEqual({ n: 0 });
     expect(db.prepare('SELECT COUNT(*) AS n FROM clip_waveforms WHERE clip_id = ?').get(clip1.id)).toEqual({ n: 0 });
+
+    // Non-daily grouping (monthly + RO) must resolve day detail, listDays, and route filters via day_key
+    const monthlyDir = path.join(recDir, '2026-04');
+    const roDir = path.join(recDir, 'RO');
+    fs.mkdirSync(monthlyDir, { recursive: true });
+    fs.mkdirSync(roDir, { recursive: true });
+    makeTestClip(ffmpeg!, path.join(monthlyDir, '2026_0412_090000_0001F.MP4'), 440);
+    makeTestClip(ffmpeg!, path.join(roDir, '2026_0412_090100_0002F.MP4'), 520);
+    archive.scan();
+    const aprDays = archive.listDaysDetailed({ from: '2026-04-12', to: '2026-04-12' });
+    expect(aprDays.days).toHaveLength(1);
+    expect(aprDays.days[0].clip_count).toBe(2);
+    const aprDetail = archive.getDayDetail('2026-04-12');
+    expect(aprDetail.captures).toHaveLength(2);
+    const aprRouteRes = await activeApp.inject({
+      method: 'GET',
+      url: '/api/archive/day/2026-04-12/route?ro=false',
+      headers: { cookie },
+    });
+    expect(aprRouteRes.statusCode).toBe(200);
+
+    // DeriveService.reconcileOrphans resets stuck 'running' rows back to 'pending'
+    const aprClip = archive.getAllDayRows('2026-04-12')[0];
+    derive.enqueue(aprClip.id, 1);
+    db.prepare("UPDATE derive_queue SET state = 'running' WHERE clip_id = ?").run(aprClip.id);
+    expect(derive.reconcileOrphans()).toBe(1);
+    expect(db.prepare('SELECT state FROM derive_queue WHERE clip_id = ?').get(aprClip.id)).toEqual({ state: 'pending' });
+
+    // Materialized journey_summaries reflects the remaining journey (1 after clip1 deletion) & SQL pagination works
+    const sumCount = (db.prepare('SELECT COUNT(*) AS n FROM journey_summaries').get() as { n: number }).n;
+    expect(sumCount).toBe(1);
+    const page1 = archive.listDaysDetailed({ page: 1, perPage: 1, sort: 'desc' });
+    expect(page1.total).toBe(2);
+    expect(page1.days).toHaveLength(1);
+    expect(page1.days[0].day).toBe('2026-04-12');
+
+    // indexSingleFile indexes a single clip cleanly without full tree rescan
+    const singlePath = path.join(monthlyDir, '2026_0415_100000_0005F.MP4');
+    makeTestClip(ffmpeg!, singlePath, 440);
+    const singleIdx = archive.indexSingleFile(singlePath);
+    expect(singleIdx).toBeTruthy();
+    expect(singleIdx!.dayKey).toBe('2026-04-15');
+    expect(archive.getAllDayRows('2026-04-15')).toHaveLength(1);
   });
 });

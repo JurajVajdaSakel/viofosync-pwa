@@ -24,20 +24,20 @@ viofosync/
 │   │   │   ├── queue/       # Download worker, GPS triage, geofence auto-skip, retention
 │   │   │   ├── shares/      # Signed expiring share links for exported clips
 │   │   │   ├── notify/      # mqtt.js (Home Assistant discovery) + Web Push + webhooks
-│   │   │   └── db/          # better-sqlite3 (WAL) + Drizzle ORM + v2->v3 auto-migrator
+│   │   │   └── db/          # better-sqlite3 (WAL) + v2->v3 auto-migrator
 │   └── web/                 # Angular 22 Standalone/Zoneless/Signals PWA
 │       ├── src/app/
 │       │   ├── core/        # Signals stores, WS client, auth/CSRF interceptor, PWA service
 │       │   ├── features/
 │       │   │   ├── archive/ # Day browser, MapLibre journey cards, global search
 │       │   │   ├── player/  # Synchronized 3CH collage player, double-buffering, plate loupe
-│       │   │   ├── editor/  # PrimeNG Splitter NLE, live compositor, waveform/speed tracks
+│       │   │   ├── editor/  # Resizable NLE, live compositor, waveform/speed tracks
 │       │   │   ├── exports/ # Preset picker, live Signal progress bars, evidence ZIP & share
 │       │   │   ├── queue/   # CDK virtualized download queue & manual import
 │       │   │   ├── camera/  # Multi-vehicle switcher, settings, GPS/geofence, RTSP viewfinder
 │       │   │   ├── logs/    # CDK virtualized live-tail log viewer
-│       │   │   └── settings/# PrimeNG forms, locations map, MQTT, webhooks, security
-│       │   └── shared/      # Reusable PrimeNG + Tailwind v4 studio components
+│       │   │   └── settings/# Typed settings forms, locations map, MQTT, webhooks, security
+│       │   └── shared/      # Reusable Tailwind v4 `vs-*` studio components
 ├── packages/
 │   └── shared/              # Camera registry, Zod DTOs, WS event union, EditorProject AST
 ├── .agents/plugins/viofosync/
@@ -48,9 +48,9 @@ viofosync/
 ### Key Architectural Wins Over v2
 1. **Zero Python, Single Language**: Shared TypeScript DTOs, WS event unions, camera registry (`F`/`R`/`T`/`I`), and `EditorProject` AST across API & PWA.
 2. **No Separate `nginx` Container**: Fastify streams `206 Partial Content` directly via kernel `sendfile` and destroys the read stream on `reply.raw.on('close')`, fixing Safari range storms natively.
-3. **5–10× Faster Binary & SQLite I/O**: Persistent `better-sqlite3` WAL connection + Drizzle ORM + V8 `Buffer`/`DataView` MP4 `moov`/`gps ` scanning.
+3. **5–10× Faster Binary & SQLite I/O**: Persistent `better-sqlite3` WAL connection + V8 `Buffer`/`DataView` MP4 `moov`/`gps ` scanning.
 4. **Coordinated Dashcam Access**: A single `CameraConnectionCoordinator` enforces the Novatek ~3-socket limit (max 1 control call OR up to 3 `RangeReader` triage reads) and handles Primary → Alternative failover across *all* endpoints.
-5. **100% Offline-Safe Angular 22 PWA**: Locally bundled PrimeNG 22 (Aura theme), Tailwind CSS v4, and MapLibre GL JS (zero `unpkg.com` dependencies) with NGSW caching for instant mobile/desktop launch even on an in-car hotspot.
+5. **100% Offline-Safe Angular 22 PWA**: Locally bundled Tailwind CSS v4, custom `vs-*` UI components, Lucide icons, and MapLibre GL JS (zero `unpkg.com` dependencies) with NGSW caching for instant mobile/desktop launch even on an in-car hotspot.
 
 ---
 
@@ -83,7 +83,7 @@ Existing v2 tables (`clip_index`, `download_queue`, `export_jobs`, `derive_queue
 - **Per-Lens Horizontal Mirror Toggle**, **4× Interactive License-Plate Loupe** (scroll-zoom + contrast/brightness/exposure CSS filter), and **1-Click 3-Channel Synchronized PNG Evidence Snapshot**.
 
 ### B. Studio NLE Timeline Editor
-- **PrimeNG `Splitter` Resizable Workspace**: Multi-cam/collage stage + MapLibre live vehicle marker + multi-track timeline.
+- **Resizable NLE Workspace**: Multi-cam/collage stage + MapLibre live vehicle marker + multi-track timeline.
 - **Live Compositor Preview**: Renders actual synchronized video streams inside PiP insets and collage cells (plus live telemetry HUD preview).
 - **Rich Multi-Track Timeline**:
   - Camera filmstrip tracks (`Front`, `Rear`, `Interior`/`Tele`).
@@ -118,8 +118,8 @@ Declarative single-pass FFmpeg `filter_complex` builder (`xstack`/`overlay`/`tri
 | Phase | Scope | Mandatory Exit Gate (Before Next Phase) |
 | :--- | :--- | :--- |
 | **Phase 0** *(current)* | Agentic setup + 10 v2 bug/perf fixes + local Leaflet + docs | `verify-agentic-invariants.mjs`, `ruff`, full `pytest`, `fallow` check |
-| **Phase 1** | Native `npm` workspaces monorepo (`apps/api` NestJS/Fastify + `apps/web` Angular 22 PWA + PrimeNG 22 + Tailwind v4 + `packages/shared`), Drizzle SQLite + v2->v3 auto-migrator, Auth/CSRF/rotation, Settings, virtualized Queue & Logs, `CameraConnectionCoordinator`, single-container Docker | Unit + integration tests (porting pytest contracts), `fallow audit`/`architecture`/`security`/`review`, Synology Docker dry-run on copied v2 `/config` |
+| **Phase 1** | Native `npm` workspaces monorepo (`apps/api` NestJS/Fastify + `apps/web` Angular 22 PWA + Tailwind v4 + `packages/shared`), `better-sqlite3` + v2->v3 auto-migrator, Auth/CSRF/rotation, Settings, virtualized Queue & Logs, `CameraConnectionCoordinator`, single-container Docker | Unit + integration tests (porting pytest contracts), `fallow audit`/`architecture`/`security`/`review`, Synology Docker dry-run on copied v2 `/config` |
 | **Phase 2** | Archive Browser 2.0, **Master-Follower 3CH Collage Player**, gapless double-buffering, 540p scrub proxies, plate loupe, mirror toggle, MapLibre GL speed-gradient routes, waveform extraction, deceleration anomaly auto-tagging, Global Search | E2E multi-cam sync verification, proxy bandwidth test, `fallow review` + full suite |
-| **Phase 3** | **Studio NLE Timeline Editor**: PrimeNG `Splitter`, live multi-cam/collage compositor, waveform + speed/anomaly tracks, mute/blur/HUD preview, server-persisted `editor_projects` | Playwright drag/cut/save/reload test, keyboard shortcut audit, `fallow review` |
+| **Phase 3** | **Studio NLE Timeline Editor**: resizable split workspace, live multi-cam/collage compositor, waveform + speed/anomaly tracks, mute/blur/HUD preview, server-persisted `editor_projects` | Playwright drag/cut/save/reload test, keyboard shortcut audit, `fallow review` |
 | **Phase 4** | **Multi-Format Export Engine**: single-pass FFmpeg FilterGraph Builder, H.264/HEVC/AV1/WebM, <25MB/<50MB presets, GIF/WebP, 3CH PNG plates, `.srt`/`.gpx`/SHA-256 Evidence ZIPs, real-time Signal progress | FFmpeg golden-command unit tests (QSV/VAAPI/NVENC/VT/SW) + real sample clip renders |
 | **Phase 5** | **Multi-Vehicle registry**, **Live RTSP Viewfinder**, **Expiring Share Links**, **Web Push & Webhooks**, mobile PWA bottom-nav + Web Share API, Synology production cutover | Full security/CSRF audit, Lighthouse PWA audit, `fallow review`, live Synology verification |

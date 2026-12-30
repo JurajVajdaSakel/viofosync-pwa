@@ -4,25 +4,15 @@
     "scripts/*.mjs",
     "apps/web/proxy.conf.mjs",
     ".agents/plugins/viofosync/hooks/*.mjs",
-    "packages/shared/src/index.ts",
-    "apps/api/src/main.ts",
-    "apps/web/src/main.ts",
-    "apps/web/src/styles.css",
     "packages/*/test/**/*.test.ts",
     "apps/*/test/**/*.test.ts",
     "apps/web/src/**/*.spec.ts"
   ],
   "ignorePatterns": [
-    ".agents/skills/**",
-    "dist/**",
-    "**/dist/**",
-    ".angular/**",
-    "**/.angular/**",
-    "coverage/**"
+    ".agents/skills/**"
   ],
   "ignoreDependencies": [
-    "@tailwindcss/postcss",
-    "drizzle-kit"
+    "@tailwindcss/postcss"
   ],
   "ignoreBinaries": [
     "fallow"

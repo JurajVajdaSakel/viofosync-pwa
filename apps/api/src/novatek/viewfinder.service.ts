@@ -3,7 +3,7 @@ import { BadGatewayException, BadRequestException, Inject, Injectable, OnModuleD
 import { CameraConnectionCoordinator } from '../cameras/coordinator.service.js';
 import { SettingsService } from '../config/settings.service.js';
 import { HubService } from '../hub/hub.service.js';
-import { resolveMediaBinary } from '../media/derive.service.js';
+import { resolveMediaBinary } from '../common/media-binary.js';
 
 const SAFE_RTSP_PATH_RE = /^[A-Za-z0-9._/-]{1,48}$/;
 const MAX_STREAM_LIFETIME_MS = 300_000;
@@ -31,15 +31,18 @@ export class ViewfinderService implements OnModuleDestroy {
     return trimmed;
   }
 
-  resolveHost(): string | null {
+  resolveCandidates(): string[] {
     const snap = this.settings.get();
     const status = this.hub.lastState;
-    const candidates = this.coordinator.orderCandidates(
+    return this.coordinator.orderCandidates(
       snap.ADDRESS,
       snap.ADDRESS_FALLBACK,
       status.dashcam_online ? status.dashcam_address : null,
     );
-    return candidates[0] ?? null;
+  }
+
+  resolveHost(): string | null {
+    return this.resolveCandidates()[0] ?? null;
   }
 
   getStatus(rtspPath?: string) {
@@ -69,18 +72,32 @@ export class ViewfinderService implements OnModuleDestroy {
     this.activeProc = null;
   }
 
-  private buildRtspUrl(rtspPath: string): string {
-    const host = this.resolveHost();
-    if (!host) throw new BadGatewayException('camera address not configured');
-    const cleanHost = host.replace(/^https?:\/\//, '').replace(/\/+$/, '').split('/')[0];
-    return `rtsp://${cleanHost}/${rtspPath}`;
+  private buildRtspUrlFor(rawHost: string, rtspPath: string): string {
+    const stripped = rawHost.replace(/^https?:\/\//i, '').replace(/\/+$/, '').split('/')[0];
+    let hostname = stripped;
+    if (stripped.startsWith('[')) {
+      const closeIdx = stripped.indexOf(']');
+      hostname = closeIdx >= 0 ? stripped.slice(0, closeIdx + 1) : stripped;
+    } else {
+      const hostPortMatch = /^([^:]+):(\d+)$/.exec(stripped);
+      if (hostPortMatch) {
+        hostname = hostPortMatch[1];
+      } else if (stripped.includes(':')) {
+        hostname = `[${stripped}]`;
+      }
+    }
+    const rtspPort = process.env.RTSP_PORT?.trim();
+    const portSuffix = rtspPort && /^\d+$/.test(rtspPort) ? `:${rtspPort}` : '';
+    return `rtsp://${hostname}${portSuffix}/${rtspPath}`;
   }
 
   openStream(rawPath: string | undefined, transcode: boolean): { proc: ChildProcess; cleanup: () => void } {
     const ffmpeg = resolveMediaBinary('ffmpeg');
     if (!ffmpeg) throw new BadGatewayException('ffmpeg binary unavailable');
     const safePath = this.validateRtspPath(rawPath);
-    const rtspUrl = this.buildRtspUrl(safePath);
+    const host = this.resolveHost();
+    if (!host) throw new BadGatewayException('camera address not configured');
+    const rtspUrl = this.buildRtspUrlFor(host, safePath);
 
     this.stopActive();
     const codecArgs = transcode
@@ -91,6 +108,7 @@ export class ViewfinderService implements OnModuleDestroy {
       [
         '-loglevel', 'error',
         '-rtsp_transport', 'tcp',
+        '-rw_timeout', '10000000',
         '-i', rtspUrl,
         '-an',
         ...codecArgs,
@@ -117,21 +135,18 @@ export class ViewfinderService implements OnModuleDestroy {
         }
       }
     };
+    proc.once('error', () => cleanup());
     return { proc, cleanup };
   }
 
-  grabFrame(rawPath: string | undefined): Promise<Buffer> {
-    const ffmpeg = resolveMediaBinary('ffmpeg');
-    if (!ffmpeg) throw new BadGatewayException('ffmpeg binary unavailable');
-    const safePath = this.validateRtspPath(rawPath);
-    const rtspUrl = this.buildRtspUrl(safePath);
-
+  private grabFrameOnce(ffmpeg: string, rtspUrl: string): Promise<Buffer> {
     return new Promise((resolve, reject) => {
       const proc = spawn(
         ffmpeg,
         [
           '-loglevel', 'error',
           '-rtsp_transport', 'tcp',
+          '-rw_timeout', '5000000',
           '-i', rtspUrl,
           '-frames:v', '1',
           '-vf', 'scale=960:-2',
@@ -165,5 +180,23 @@ export class ViewfinderService implements OnModuleDestroy {
         else resolve(buf);
       });
     });
+  }
+
+  async grabFrame(rawPath: string | undefined): Promise<Buffer> {
+    const ffmpeg = resolveMediaBinary('ffmpeg');
+    if (!ffmpeg) throw new BadGatewayException('ffmpeg binary unavailable');
+    const safePath = this.validateRtspPath(rawPath);
+    const candidates = this.resolveCandidates();
+    if (candidates.length === 0) throw new BadGatewayException('camera address not configured');
+
+    let lastErr: unknown;
+    for (const host of candidates) {
+      try {
+        return await this.grabFrameOnce(ffmpeg, this.buildRtspUrlFor(host, safePath));
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new BadGatewayException('camera RTSP frame unavailable');
   }
 }

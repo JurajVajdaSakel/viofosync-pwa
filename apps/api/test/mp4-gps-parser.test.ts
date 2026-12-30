@@ -140,6 +140,10 @@ describe('binary MP4 duration, GPS extraction, outlier filtering & anomaly detec
     expect(pts[0].lat).toBeCloseTo(43.6531, 3);
     expect(pts[0].lon).toBeCloseTo(-79.3832, 3);
 
+    // Parallel bounded extraction preserves exact point order and values
+    const ptsParallel = await extractMp4GpsTrack(new BufferRangeReader(mp4), filenameWall, { concurrency: 2 });
+    expect(ptsParallel).toEqual(pts);
+
     const anomalies = detectGpsAnomalies(pts, { brakeThresholdG: -0.45 });
     expect(anomalies.length).toBeGreaterThanOrEqual(1);
     expect(anomalies[0].kind).toBe('hard_brake');

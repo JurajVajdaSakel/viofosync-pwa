@@ -49,10 +49,12 @@ type TimelineDrag =
         [inTs]="inTs()"
         [outTs]="outTs()"
         [zoom]="zoom()"
+        [rate]="rate()"
         (togglePlay)="togglePlay.emit()"
         (stepFrame)="stepFrame.emit($event)"
         (splitRequested)="splitRequested.emit()"
         (zoomDelta)="adjustZoom($event)"
+        (rateChange)="rateChange.emit($event)"
         (helpRequested)="helpRequested.emit()"
       />
 
@@ -193,12 +195,14 @@ export class EditorTimelineComponent implements OnDestroy {
   readonly playheadTs = input(0);
   readonly playing = input(false);
   readonly zoom = input(1);
+  readonly rate = input(1);
 
   readonly togglePlay = output<void>();
   readonly stepFrame = output<-1 | 1>();
   readonly splitRequested = output<void>();
   readonly helpRequested = output<void>();
   readonly zoomChange = output<number>();
+  readonly rateChange = output<number>();
   readonly seekRequested = output<number>();
   readonly segmentSelected = output<string>();
   readonly trimChanged = output<{ inTs: number; outTs: number }>();

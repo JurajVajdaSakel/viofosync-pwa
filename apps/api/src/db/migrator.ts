@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type BetterSqlite3 from 'better-sqlite3';
+import { resolveDayKey } from '@viofosync/shared';
 
 const NETWORK_FSTYPES = new Set(['nfs', 'nfs4', 'cifs', 'smb', 'smbfs', 'fuse.sshfs']);
 
@@ -21,7 +22,8 @@ CREATE TABLE IF NOT EXISTS clip_index (
     duration_s    REAL,
     scanned_at    INTEGER NOT NULL,
     camera_id     INTEGER,
-    event_kind    TEXT
+    event_kind    TEXT,
+    day_key       TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_clip_index_ts ON clip_index(timestamp);
 CREATE INDEX IF NOT EXISTS idx_clip_index_group ON clip_index(group_name);
@@ -50,7 +52,8 @@ CREATE TABLE IF NOT EXISTS download_queue (
     locked                INTEGER NOT NULL DEFAULT 0,
     triage_attempts       INTEGER NOT NULL DEFAULT 0,
     triage_last_attempt_at INTEGER,
-    remote_complete       INTEGER
+    remote_complete       INTEGER,
+    camera_id             INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_queue_state ON download_queue(state, priority DESC, enqueued_at ASC);
 
@@ -183,6 +186,33 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
     user_agent TEXT,
     created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS journey_summaries (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    day_key           TEXT NOT NULL,
+    camera_id         INTEGER,
+    journey_idx       INTEGER NOT NULL,
+    start_ts          INTEGER NOT NULL,
+    end_ts            INTEGER NOT NULL,
+    start_lat         REAL NOT NULL,
+    start_lon         REAL NOT NULL,
+    end_lat           REAL NOT NULL,
+    end_lon           REAL NOT NULL,
+    start_label       TEXT,
+    end_label         TEXT,
+    start_place_kind  TEXT,
+    end_place_kind    TEXT,
+    distance_m        INTEGER NOT NULL,
+    duration_s        INTEGER NOT NULL,
+    max_speed_mps     REAL NOT NULL,
+    avg_speed_mps     REAL NOT NULL,
+    anomaly_count     INTEGER NOT NULL DEFAULT 0,
+    clip_count        INTEGER NOT NULL DEFAULT 0,
+    preview_clip_id   INTEGER,
+    capture_keys_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_journey_summaries_day_cam ON journey_summaries(day_key, camera_id);
+CREATE INDEX IF NOT EXISTS idx_journey_summaries_start ON journey_summaries(start_ts DESC);
 `;
 
 export function defaultDbPath(configDir?: string): string {
@@ -260,6 +290,17 @@ function tableExists(sqlite: BetterSqlite3.Database, name: string): boolean {
   return Boolean(row);
 }
 
+function backfillClipDayKeys(sqlite: BetterSqlite3.Database): void {
+  const nullDayRows = sqlite
+    .prepare('SELECT id, basename, group_name, timestamp FROM clip_index WHERE day_key IS NULL')
+    .all() as Array<{ id: number; basename: string; group_name: string | null; timestamp: number }>;
+  if (nullDayRows.length === 0) return;
+  const upd = sqlite.prepare('UPDATE clip_index SET day_key = ? WHERE id = ?');
+  sqlite.transaction((rows: typeof nullDayRows) => {
+    for (const r of rows) upd.run(resolveDayKey(r.basename, r.group_name, r.timestamp), r.id);
+  })(nullDayRows);
+}
+
 function columnExists(sqlite: BetterSqlite3.Database, table: string, column: string): boolean {
   const rows = sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
   return rows.some((r) => r.name === column);
@@ -293,6 +334,7 @@ export function runMigrations(sqlite: BetterSqlite3.Database, dbPath: string): {
   const clipAdditions: Array<[string, string]> = [
     ['camera_id', 'INTEGER'],
     ['event_kind', 'TEXT'],
+    ['day_key', 'TEXT'],
   ];
   for (const [col, def] of clipAdditions) {
     if (!columnExists(sqlite, 'clip_index', col)) {
@@ -309,6 +351,7 @@ export function runMigrations(sqlite: BetterSqlite3.Database, dbPath: string): {
     ['triage_attempts', 'INTEGER NOT NULL DEFAULT 0'],
     ['triage_last_attempt_at', 'INTEGER'],
     ['remote_complete', 'INTEGER'],
+    ['camera_id', 'INTEGER'],
   ];
   for (const [col, def] of dqAdditions) {
     if (!columnExists(sqlite, 'download_queue', col)) {
@@ -340,6 +383,12 @@ export function runMigrations(sqlite: BetterSqlite3.Database, dbPath: string): {
       sqlite.exec(`ALTER TABLE export_jobs ADD COLUMN ${col} ${def}`);
     }
   }
+
+  // Create indexes after ensuring additive columns exist on upgraded v2 DBs
+  sqlite.exec('CREATE INDEX IF NOT EXISTS idx_clip_index_day ON clip_index(day_key)');
+  sqlite.exec('CREATE INDEX IF NOT EXISTS idx_clip_index_camera ON clip_index(camera_id)');
+  sqlite.exec('CREATE INDEX IF NOT EXISTS idx_queue_camera ON download_queue(camera_id)');
+  backfillClipDayKeys(sqlite);
 
   return { backedUp };
 }

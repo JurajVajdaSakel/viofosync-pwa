@@ -1,5 +1,6 @@
 import { HttpErrorResponse, type HttpInterceptorFn } from '@angular/common/http';
 import { inject } from '@angular/core';
+import { Router } from '@angular/router';
 import { catchError, from, switchMap, throwError } from 'rxjs';
 import { AuthStore } from './auth.store';
 
@@ -7,11 +8,17 @@ const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 export const authCsrfInterceptor: HttpInterceptorFn = (req, next) => {
   const auth = inject(AuthStore);
+  const router = inject(Router);
   const isMutation = MUTATING.has(req.method.toUpperCase());
   const isExempt =
     req.url.startsWith('/api/auth/login') ||
     req.url.startsWith('/api/setup/') ||
     req.url === '/setup';
+  const isPublicShare = req.url.startsWith('/api/shares/public/');
+  const isAuthProbe =
+    req.url.startsWith('/api/auth/me') ||
+    req.url.startsWith('/api/auth/check') ||
+    req.url.startsWith('/api/settings/password');
 
   let outgoing = req.clone({ withCredentials: true });
   const token = auth.csrfToken();
@@ -21,6 +28,11 @@ export const authCsrfInterceptor: HttpInterceptorFn = (req, next) => {
 
   return next(outgoing).pipe(
     catchError((err: unknown) => {
+      if (err instanceof HttpErrorResponse && err.status === 401 && !isExempt && !isPublicShare && !isAuthProbe) {
+        auth.clearSession();
+        void router.navigate(['/login']);
+        return throwError(() => err);
+      }
       if (
         err instanceof HttpErrorResponse &&
         err.status === 403 &&

@@ -1,7 +1,23 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import { Injectable } from '@nestjs/common';
 import type { DetectedEncodersDto, ExportEncoderPref, ExportPresetId } from '@viofosync/shared';
-import { resolveMediaBinary } from '../media/derive.service.js';
+import { resolveMediaBinary } from '../common/media-binary.js';
+
+export function detectDriRenderNode(): string {
+  const envNode = process.env.DRI_RENDER_NODE?.trim();
+  if (envNode) return envNode;
+  try {
+    const nodes = fs
+      .readdirSync('/dev/dri')
+      .filter((n) => n.startsWith('renderD'))
+      .sort();
+    if (nodes.length > 0) return `/dev/dri/${nodes[0]}`;
+  } catch {
+    // No /dev/dri on macOS / non-GPU hosts
+  }
+  return '/dev/dri/renderD128';
+}
 
 export interface SelectedEncoderArgs {
   encoder: string;
@@ -11,31 +27,33 @@ export interface SelectedEncoderArgs {
   audioArgs: string[];
 }
 
-const PROBE_CANDIDATES: ReadonlyArray<{ name: string; extraArgs: string[]; preArgs?: string[]; vf?: string }> = [
-  { name: 'h264_qsv', extraArgs: ['-global_quality', '23'] },
-  { name: 'hevc_qsv', extraArgs: ['-global_quality', '24'] },
-  {
-    name: 'h264_vaapi',
-    preArgs: ['-vaapi_device', '/dev/dri/renderD128'],
-    vf: 'format=nv12,hwupload',
-    extraArgs: ['-rc_mode', 'CQP', '-qp', '24'],
-  },
-  {
-    name: 'hevc_vaapi',
-    preArgs: ['-vaapi_device', '/dev/dri/renderD128'],
-    vf: 'format=nv12,hwupload',
-    extraArgs: ['-rc_mode', 'CQP', '-qp', '25'],
-  },
-  { name: 'h264_nvenc', extraArgs: ['-preset', 'p5', '-cq', '23'] },
-  { name: 'hevc_nvenc', extraArgs: ['-preset', 'p5', '-cq', '24'] },
-  { name: 'h264_videotoolbox', extraArgs: ['-q:v', '65'] },
-  { name: 'hevc_videotoolbox', extraArgs: ['-q:v', '65', '-tag:v', 'hvc1'] },
-  { name: 'libx264', extraArgs: ['-preset', 'ultrafast', '-crf', '23'] },
-  { name: 'libx265', extraArgs: ['-preset', 'ultrafast', '-crf', '24'] },
-  { name: 'libsvtav1', extraArgs: ['-crf', '35', '-preset', '10'] },
-  { name: 'libvpx-vp9', extraArgs: ['-crf', '34', '-b:v', '0', '-deadline', 'realtime'] },
-  { name: 'libwebp', extraArgs: ['-q:v', '70', '-frames:v', '1'] },
-];
+function buildProbeCandidates(driNode: string): ReadonlyArray<{ name: string; extraArgs: string[]; preArgs?: string[]; vf?: string }> {
+  return [
+    { name: 'h264_qsv', vf: 'format=nv12', extraArgs: ['-global_quality', '23'] },
+    { name: 'hevc_qsv', vf: 'format=nv12', extraArgs: ['-global_quality', '24'] },
+    {
+      name: 'h264_vaapi',
+      preArgs: ['-vaapi_device', driNode],
+      vf: 'format=nv12,hwupload',
+      extraArgs: ['-rc_mode', 'CQP', '-qp', '24'],
+    },
+    {
+      name: 'hevc_vaapi',
+      preArgs: ['-vaapi_device', driNode],
+      vf: 'format=nv12,hwupload',
+      extraArgs: ['-rc_mode', 'CQP', '-qp', '25'],
+    },
+    { name: 'h264_nvenc', extraArgs: ['-preset', 'p5', '-cq', '23'] },
+    { name: 'hevc_nvenc', extraArgs: ['-preset', 'p5', '-cq', '24'] },
+    { name: 'h264_videotoolbox', extraArgs: ['-q:v', '65'] },
+    { name: 'hevc_videotoolbox', extraArgs: ['-q:v', '65', '-tag:v', 'hvc1'] },
+    { name: 'libx264', extraArgs: ['-preset', 'ultrafast', '-crf', '23'] },
+    { name: 'libx265', extraArgs: ['-preset', 'ultrafast', '-crf', '24'] },
+    { name: 'libsvtav1', extraArgs: ['-crf', '35', '-preset', '10'] },
+    { name: 'libvpx-vp9', extraArgs: ['-crf', '34', '-b:v', '0', '-deadline', 'realtime'] },
+    { name: 'libwebp', extraArgs: ['-q:v', '70', '-frames:v', '1'] },
+  ];
+}
 
 const AUTO_ORDER: readonly ExportEncoderPref[] = ['qsv', 'vaapi', 'nvenc', 'videotoolbox', 'software'];
 
@@ -120,15 +138,17 @@ export function selectVideoEncoderArgs(
   const family = preset === 'mp4_hevc_4k' ? 'hevc' : preset === 'webm_av1' ? 'webm' : 'h264';
   const encoder = pickEncoderName(family, pref, available);
   const isVaapi = encoder.endsWith('_vaapi');
+  const isQsv = encoder.endsWith('_qsv');
   const isSocial = preset === 'social_25mb' || preset === 'social_50mb';
   const audioArgs =
     family === 'webm'
       ? ['-c:a', 'libopus', '-b:a', '96k']
       : ['-c:a', 'aac', '-b:a', family === 'hevc' ? '160k' : isSocial ? '96k' : '128k'];
+  const driNode = isVaapi ? detectDriRenderNode() : '';
   return {
     encoder,
-    preInputArgs: isVaapi ? ['-vaapi_device', '/dev/dri/renderD128'] : [],
-    filterSuffix: isVaapi ? 'format=nv12,hwupload' : undefined,
+    preInputArgs: isVaapi ? ['-vaapi_device', driNode] : [],
+    filterSuffix: isVaapi ? 'format=nv12,hwupload' : isQsv ? 'format=nv12' : undefined,
     codecArgs: codecArgsForEncoder(encoder, targetVideoBps),
     audioArgs,
   };
@@ -173,6 +193,7 @@ export class EncoderProbeService {
         ffprobe_available: Boolean(ffprobe),
         encoders: [],
         has_drawtext: false,
+        has_ass: false,
         preferred_h264: 'libx264',
         preferred_hevc: 'libx265',
         preferred_webm: 'libvpx-vp9',
@@ -181,7 +202,8 @@ export class EncoderProbeService {
     }
 
     const available: string[] = [];
-    for (const c of PROBE_CANDIDATES) {
+    const candidates = buildProbeCandidates(detectDriRenderNode());
+    for (const c of candidates) {
       const args = [
         '-loglevel', 'error',
         ...(c.preArgs ?? []),
@@ -201,6 +223,7 @@ export class EncoderProbeService {
       ffprobe_available: Boolean(ffprobe),
       encoders: available,
       has_drawtext: /\bdrawtext\b/.test(filtersRes.stdout),
+      has_ass: /\bass\b/.test(filtersRes.stdout),
       preferred_h264: pickEncoderName('h264', 'auto', set),
       preferred_hevc: pickEncoderName('hevc', 'auto', set),
       preferred_webm: pickEncoderName('webm', 'auto', set),

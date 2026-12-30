@@ -135,6 +135,24 @@ export function isViofoFilename(name: string): boolean {
   return parseViofoFilename(name) !== null;
 }
 
+/**
+ * Resolves a canonical `YYYY-MM-DD` day key from an existing `day_key`,
+ * daily `group_name`, Viofo filename, or fallback unix timestamp.
+ */
+export function resolveDayKey(
+  basename: string,
+  groupName: string | null | undefined,
+  timestampSec: number,
+  existingDayKey?: string | null,
+): string {
+  if (existingDayKey && /^\d{4}-\d{2}-\d{2}$/.test(existingDayKey)) return existingDayKey;
+  if (groupName && /^\d{4}-\d{2}-\d{2}/.test(groupName)) return groupName.slice(0, 10);
+  const fromName = parseViofoFilename(basename)?.dayKey;
+  if (fromName) return fromName;
+  const d = new Date(timestampSec * 1000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 function isoWeek(date: Date): { year: number; week: number } {
   const tmp = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
   const dayNum = tmp.getUTCDay() || 7;

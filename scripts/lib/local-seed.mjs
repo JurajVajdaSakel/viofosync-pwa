@@ -3,8 +3,6 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
-const require = createRequire(import.meta.url);
-
 function findFfmpeg() {
   try {
     execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' });
@@ -83,7 +81,8 @@ function seedMediaFiles(ffmpeg, recDir, sdDir) {
 function writeLocalConfig(configDir, mockCameraPort, password, noAuth) {
   const cfgPath = path.join(configDir, 'config.json');
   if (fs.existsSync(cfgPath)) return false;
-  const bcrypt = require('bcryptjs');
+  const apiRequire = createRequire(new URL('../../apps/api/package.json', import.meta.url));
+  const bcrypt = apiRequire('bcryptjs');
   const cfg = {
     INSTANCE_NAME: 'ViofoSync Local',
     ADDRESS: `127.0.0.1:${mockCameraPort}`,

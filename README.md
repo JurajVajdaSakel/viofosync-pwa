@@ -6,8 +6,8 @@ Self-hosted full-stack TypeScript web app / PWA for syncing, browsing, mapping, 
 
 ## Tech Stack
 
-- **Backend (`apps/api`)**: Node 24 LTS, NestJS 12 + Fastify 5 (native `206` byte-range streaming & WebSockets), Drizzle ORM + `better-sqlite3` (WAL mode), `jellyfin-ffmpeg7` (Intel QSV / VAAPI / NVENC / VideoToolbox / software).
-- **Frontend (`apps/web`)**: Angular 22 (Standalone, Zoneless, Signals) PWA, PrimeNG 22 (Aura theme), Tailwind CSS v4, `@angular/cdk` virtual scrolling, MapLibre GL JS v6 — 100% locally bundled assets with zero external runtime CDN tags.
+- **Backend (`apps/api`)**: Node 24 LTS, NestJS 12 + Fastify 5 (native `206` byte-range streaming & WebSockets), `better-sqlite3` (WAL mode + versioned additive migrations), `jellyfin-ffmpeg7` (Intel QSV / VAAPI / NVENC / VideoToolbox / software).
+- **Frontend (`apps/web`)**: Angular 22 (Standalone, Zoneless, Signals) PWA, Tailwind CSS v4 + custom accessible `vs-*` studio components, `@angular/cdk` virtual scrolling, Lucide icons, MapLibre GL JS v6 — 100% locally bundled assets with zero external runtime CDN tags.
 - **Shared (`packages/shared`)**: Single-source camera registry (`F`/`R`/`T`/`I`), Novatek `DESTRUCTIVE_CMDS` denylist, `command_map.json`, Zod v4 schemas, typed WebSocket events, `EditorProject` AST, and export presets.
 
 See [docs/ARCHITECTURE_V3.md](docs/ARCHITECTURE_V3.md) for architecture details and [docs/SYNOLOGY_UPGRADE.md](docs/SYNOLOGY_UPGRADE.md) for the drop-in Synology NAS v2 → v3 upgrade runbook.
@@ -16,7 +16,7 @@ See [docs/ARCHITECTURE_V3.md](docs/ARCHITECTURE_V3.md) for architecture details 
 
 - **Automatic Wi-Fi Sync & GPS Triage**: Copies recordings over Wi-Fi with `ADDRESS` → `ADDRESS_FALLBACK` failover, extracts GPS tracks via HTTP byte-range reads before full video download, skips excluded geofence locations, and flags/prioritizes hard-braking anomalies (`<= -0.45g`).
 - **Archive 2.0 & 3-Channel Collage Player**: Synchronized Front/Rear/Tele/Interior playback with master-follower frame sync, 540p `-g 15` scrub proxies, 5 collage/PiP layouts, mirror toggle, license-plate loupe, audio waveforms, MapLibre GL speed-gradient journey maps, and global trip/place/incident search.
-- **Studio NLE Timeline Editor**: Resizable multi-track timeline (`Splitter`, filmstrips, waveforms, speed/anomaly pins), multi-segment angle cuts, PiP swaps, draggable privacy blur boxes, live telemetry HUD burn-in preview, keyboard shortcuts, and server-persisted `editor_projects`.
+- **Studio NLE Timeline Editor**: Resizable multi-track timeline (filmstrips, waveforms, speed/anomaly pins), multi-segment angle cuts, PiP swaps, draggable privacy blur boxes, live telemetry HUD preview + ASS burn-in export, `J/K/L` shuttle & keyboard shortcuts, and server-persisted `editor_projects`.
 - **Multi-Format Hardware-Accelerated Exports**: Single-pass FFmpeg `filter_complex` compiler outputting MP4 (H.264/HEVC), WebM (AV1/VP9), size-targeted presets (Discord/Email), GIF/WebP loops, 3CH PNG evidence plates, and SHA-256-manifested Evidence ZIPs (`mp4` + `gpx` + `srt` + GeoJSON/CSV).
 - **Multi-Vehicle Profiles**: Manage multiple vehicles/cameras with per-vehicle connection profiles, scopes, triage, retention quotas, badges, and Archive filtering.
 - **Live RTSP Viewfinder**: On-demand FFmpeg RTSP → fragmented MP4 / H.264 / 1 fps JPEG bridge with aiming crosshair grid and disconnect `SIGKILL` cleanup.
@@ -26,7 +26,7 @@ See [docs/ARCHITECTURE_V3.md](docs/ARCHITECTURE_V3.md) for architecture details 
 
 ## Quick Start (Docker / Synology NAS)
 
-Use the included [docker-compose.yml](docker-compose.yml) (generic) or [compose.yaml](compose.yaml) (configured for Synology DSM with Intel iGPU passthrough):
+Use the included [compose.yaml](compose.yaml) (configured for Synology DSM with Intel iGPU passthrough):
 
 ```bash
 # Build and start locally or on your NAS (after uncommenting `build: .` in compose.yaml)

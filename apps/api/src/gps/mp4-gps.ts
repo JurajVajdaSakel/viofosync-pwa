@@ -211,6 +211,7 @@ export function rebaseToFilenameClock(points: readonly GpsPoint[], filenameUtcWa
 export async function extractMp4GpsTrack(
   reader: ByteRangeReader,
   filenameUtcWallTs: number | null = null,
+  opts: { concurrency?: number } = {},
 ): Promise<GpsPoint[]> {
   const total = await reader.size();
   const top = await listChildBoxes(reader, 0, total);
@@ -239,15 +240,22 @@ export async function extractMp4GpsTrack(
     }
   }
 
-  const rawPoints: GpsPoint[] = [];
-  for (const entry of entries) {
-    const chunk = await reader.read(entry.pos, entry.size);
-    if (chunk.length < entry.size) continue;
-    if (chunk.readUInt32BE(0) !== entry.size) continue;
-    const pt = parseGpsAtom(chunk);
-    if (pt) rawPoints.push(pt);
-  }
+  const concurrency = Math.max(1, Math.min(3, Math.floor(opts.concurrency ?? 1)));
+  const decoded: Array<GpsPoint | null> = new Array(entries.length).fill(null);
+  let nextIdx = 0;
+  const worker = async () => {
+    while (nextIdx < entries.length) {
+      const idx = nextIdx++;
+      const entry = entries[idx];
+      const chunk = await reader.read(entry.pos, entry.size);
+      if (chunk.length < entry.size) continue;
+      if (chunk.readUInt32BE(0) !== entry.size) continue;
+      decoded[idx] = parseGpsAtom(chunk);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, entries.length)) }, () => worker()));
 
+  const rawPoints = decoded.filter((pt): pt is GpsPoint => pt !== null);
   const filtered = filterSpatialOutliers(rawPoints);
   return rebaseToFilenameClock(filtered, filenameUtcWallTs);
 }

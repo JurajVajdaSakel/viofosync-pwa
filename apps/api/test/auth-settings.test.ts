@@ -95,22 +95,47 @@ describe('auth, setup, CSRF, secret rotation & debug bundle redaction', () => {
         MQTT_ENABLED: true,
         MQTT_HOST: '10.0.0.5',
         MQTT_PASSWORD: 'mqtt-secret-value',
+        WEBHOOK_URL: 'https://discord.com/api/webhooks/12345/super-secret-hook',
         NOMINATIM_EMAIL: 'user@example.com',
       },
     });
     expect(putOk.statusCode).toBe(200);
     expect(putOk.json().editable.MQTT_PASSWORD).toBe(MASKED_SECRET);
+    expect(putOk.json().editable.WEBHOOK_URL).toBe(MASKED_SECRET);
 
-    // Round-trip MASKED_SECRET without overwriting stored secret
+    // Round-trip MASKED_SECRET without overwriting stored secrets
     const putMasked = await activeApp.inject({
       method: 'PUT',
       url: '/api/settings',
       headers: { cookie: cookie1, 'x-csrf-token': csrf1 },
-      payload: { MQTT_PASSWORD: MASKED_SECRET, THEME: 'light' },
+      payload: { MQTT_PASSWORD: MASKED_SECRET, WEBHOOK_URL: MASKED_SECRET, THEME: 'light' },
     });
     expect(putMasked.statusCode).toBe(200);
     const diskConfig = JSON.parse(fs.readFileSync(path.join(configDir, 'config.json'), 'utf8'));
     expect(diskConfig.MQTT_PASSWORD).toBe('mqtt-secret-value');
+    expect(diskConfig.WEBHOOK_URL).toBe('https://discord.com/api/webhooks/12345/super-secret-hook');
+
+    // Malformed percent-encoded cookie must NOT throw 500
+    const badCookieRes = await activeApp.inject({
+      method: 'GET',
+      url: '/api/setup/status',
+      headers: { cookie: 'bad=%ZZ; other=1' },
+    });
+    expect(badCookieRes.statusCode).toBe(200);
+
+    // Secondary vehicle address must be redacted from debug bundle
+    const addCamRes = await activeApp.inject({
+      method: 'POST',
+      url: '/api/cameras',
+      headers: { cookie: cookie1, 'x-csrf-token': csrf1 },
+      payload: { name: 'Second Car', address_primary: '10.99.88.77' },
+    });
+    expect(addCamRes.statusCode).toBe(201);
+    const db = (await import('../src/db/db.service.js')).DbService;
+    const dbInst = activeApp.get(db);
+    dbInst.sqlite
+      .prepare('INSERT INTO app_log (ts, levelno, level, logger, message) VALUES (?, ?, ?, ?, ?)')
+      .run(Date.now() / 1000, 30, 'WARNING', 'sync', 'Secondary camera 10.99.88.77 unreachable');
 
     // 6. Debug bundle strictly redacts secrets, addresses, email, and locations
     const bundleRes = await activeApp.inject({
@@ -121,23 +146,59 @@ describe('auth, setup, CSRF, secret rotation & debug bundle redaction', () => {
     expect(bundleRes.statusCode).toBe(200);
     const md = bundleRes.body;
     expect(md).not.toContain('mqtt-secret-value');
+    expect(md).not.toContain('super-secret-hook');
     expect(md).not.toContain('user@example.com');
     expect(md).not.toContain('192.168.10.20');
     expect(md).not.toContain('10.0.0.5');
+    expect(md).not.toContain('10.99.88.77');
     expect(md).not.toContain('43.65');
     expect(md).toContain('redacted');
 
-    // 7. Rotate session secret -> existing cookie IMMEDIATELY returns 401
+    // 6b. Logout requires CSRF
+    const logoutNoCsrf = await activeApp.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      headers: { cookie: cookie1 },
+    });
+    expect(logoutNoCsrf.statusCode).toBe(403);
+
+    // 6c. Change password with logout_others returns fresh cookie + CSRF
+    const pwRes = await activeApp.inject({
+      method: 'POST',
+      url: '/api/settings/password',
+      headers: { cookie: cookie1, 'x-csrf-token': csrf1 },
+      payload: { current: 'super-strong-password', new_password: 'new-strong-password', logout_others: true },
+    });
+    expect(pwRes.statusCode).toBe(201);
+    const cookie2 = extractCookie(pwRes.headers['set-cookie']);
+    const csrf2 = pwRes.json().csrf as string;
+    expect(csrf2.length).toBeGreaterThan(10);
+    expect((await activeApp.inject({ method: 'GET', url: '/api/settings', headers: { cookie: cookie1 } })).statusCode).toBe(401);
+    const logoutOk = await activeApp.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      headers: { cookie: cookie2, 'x-csrf-token': csrf2 },
+    });
+    expect(logoutOk.statusCode).toBe(200);
+
+    // 7. Re-login and rotate session secret -> existing cookie IMMEDIATELY returns 401
+    const relogin = await activeApp.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { password: 'new-strong-password' },
+    });
+    const cookie3 = extractCookie(relogin.headers['set-cookie']);
+    const csrf3 = relogin.json().csrf as string;
     const rotateRes = await activeApp.inject({
       method: 'POST',
       url: '/api/settings/rotate-secret',
-      headers: { cookie: cookie1, 'x-csrf-token': csrf1 },
+      headers: { cookie: cookie3, 'x-csrf-token': csrf3 },
     });
     expect(rotateRes.statusCode).toBe(201);
     const afterRotate = await activeApp.inject({
       method: 'GET',
       url: '/api/settings',
-      headers: { cookie: cookie1 },
+      headers: { cookie: cookie3 },
     });
     expect(afterRotate.statusCode).toBe(401);
 

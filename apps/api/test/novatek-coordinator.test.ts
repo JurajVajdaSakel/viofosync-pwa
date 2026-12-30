@@ -68,4 +68,31 @@ describe('CameraConnectionCoordinator & Novatek safety', () => {
       await expect(novatek.setSetting('127.0.0.1:1', cmd, 0)).rejects.toThrow(DestructiveCommandError);
     }
   });
+
+  it('readOverview queries cmd=3012 only once across info, catalog, gps, and geofence', async () => {
+    const http = await import('node:http');
+    const counts = new Map<string, number>();
+    const srv = http.createServer((req, res) => {
+      const cmd = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get('cmd') ?? '';
+      counts.set(cmd, (counts.get(cmd) ?? 0) + 1);
+      res.writeHead(200, { 'content-type': 'text/xml' });
+      if (cmd === '3012') res.end('<Function><String>A329S_V1.0_20260101</String></Function>');
+      else if (cmd === '3014') res.end('<Function><Cmd>2001</Cmd><Status>1</Status></Function>');
+      else if (cmd === '8058') res.end('<Function><lat>0</lat><lng>0</lng></Function>');
+      else res.end('<Function><Status>0</Status></Function>');
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    try {
+      const port = (srv.address() as { port: number }).port;
+      const novatek = new NovatekService(new CameraConnectionCoordinator());
+      const ov = await novatek.readOverview(`127.0.0.1:${port}`);
+      expect(ov.info.model).toBe('A329S');
+      expect(ov.catalog.model).toBe('A329S');
+      expect(ov.gps.supported).toBe(true);
+      expect(ov.geofence.supported).toBe(false);
+      expect(counts.get('3012')).toBe(1);
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
 });

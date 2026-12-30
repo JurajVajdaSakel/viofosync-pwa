@@ -74,6 +74,11 @@ export class NovatekController {
     }
   }
 
+  @Get('overview')
+  getOverview() {
+    return this.run((addr) => this.novatek.readOverview(addr, this.refs()));
+  }
+
   @Get('info')
   getInfo() {
     return this.run((addr) => this.novatek.readInfo(addr));

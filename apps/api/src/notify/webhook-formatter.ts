@@ -51,6 +51,17 @@ export function formatWebhookRequest(
       }),
     };
   }
+  if (host === 'ntfy.sh' || host.endsWith('.ntfy.sh') || host.startsWith('ntfy.') || host.includes('.ntfy.')) {
+    return {
+      url,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        Title: payload.title,
+        'X-ViofoSync-Event': payload.event,
+      },
+      body: `${payload.instance ? `[${payload.instance}] ` : ''}${payload.message}`,
+    };
+  }
   return {
     url,
     headers: {

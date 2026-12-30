@@ -35,13 +35,13 @@ export function parseByteRange(
   return { start, end: Math.min(end, fileSize - 1) };
 }
 
-export function streamFileWithByteRange(
+export async function streamFileWithByteRange(
   req: FastifyRequest,
   reply: FastifyReply,
   targetPath: string,
   opts: ByteRangeOptions,
 ) {
-  const total = fs.statSync(targetPath).size;
+  const total = (await fs.promises.stat(targetPath)).size;
   reply.header('Accept-Ranges', 'bytes');
   reply.header('Content-Type', opts.mime);
   reply.header('Cache-Control', opts.cacheControl ?? 'private, max-age=3600');
@@ -65,6 +65,9 @@ export function streamFileWithByteRange(
   const stream = fs.createReadStream(targetPath, { start, end });
   reply.raw.once('close', () => {
     if (!stream.destroyed) stream.destroy();
+  });
+  stream.on('error', () => {
+    if (!reply.raw.writableEnded) reply.raw.destroy();
   });
   reply.code(parsed ? 206 : 200);
   if (parsed) reply.header('Content-Range', `bytes ${start}-${end}/${total}`);

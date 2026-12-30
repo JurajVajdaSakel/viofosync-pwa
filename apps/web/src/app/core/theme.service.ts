@@ -4,6 +4,7 @@ import type { ThemeMode } from '@viofosync/shared';
 @Injectable({ providedIn: 'root' })
 export class ThemeService {
   readonly mode = signal<ThemeMode>('dark');
+  readonly onlineMapTiles = signal<boolean>(true);
   private readonly systemDark = signal<boolean>(this.readSystemDark());
 
   constructor() {

@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 import { seedLocalSandbox } from './lib/local-seed.mjs';
 import { startMockNovatekServer } from './lib/mock-novatek.mjs';
 
-const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function getFreePort() {
@@ -91,7 +90,8 @@ async function main() {
   let child;
   try {
     const seeded = seedLocalSandbox({ baseDir: tmpDir, mockCameraPort: mock.port, password: 'smoke-password' });
-    const Database = require('better-sqlite3');
+    const apiRequire = createRequire(new URL('../apps/api/package.json', import.meta.url));
+    const Database = apiRequire('better-sqlite3');
     const db = new Database(path.join(seeded.configDir, 'viofosync.db'));
     db.exec('CREATE TABLE clip_index (id INTEGER PRIMARY KEY, path TEXT UNIQUE, basename TEXT, group_name TEXT, timestamp INTEGER, camera TEXT, sequence TEXT, event_type TEXT, duration_s REAL, size_bytes INTEGER, has_gpx INTEGER DEFAULT 0, gps_examined INTEGER DEFAULT 0, scanned_at INTEGER);');
     db.close();

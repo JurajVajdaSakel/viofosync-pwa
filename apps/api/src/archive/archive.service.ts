@@ -8,6 +8,7 @@ import {
   isRoSource,
   pairSlotOf,
   parseViofoFilename,
+  resolveDayKey,
   type ArchiveCaptureGroupDto,
   type ArchiveClipSlotDto,
   type ArchiveDayCardDto,
@@ -33,13 +34,14 @@ const SKIP_DIRS = new Set(['.thumbs', '.filmstrips', '.exports', '.triage', '.pr
 const STAGING_DIRNAME = '.import-staging';
 const FALLBACK_DEFAULT_S = 60;
 const FALLBACK_MAX_S = 300;
-const SQL_DAY_EXPR = "substr(COALESCE(group_name, date(timestamp, 'unixepoch', 'localtime')), 1, 10)";
+const SQL_DAY_EXPR = "COALESCE(day_key, date(timestamp, 'unixepoch', 'localtime'))";
 
 interface ClipRow {
   id: number;
   path: string;
   basename: string;
   group_name: string | null;
+  day_key?: string | null;
   timestamp: number;
   camera: string;
   sequence: number;
@@ -66,11 +68,7 @@ export interface DayListFilters {
 }
 
 function dayKeyOf(row: ClipRow): string {
-  if (row.group_name && /^\d{4}-\d{2}-\d{2}/.test(row.group_name)) return row.group_name.slice(0, 10);
-  const parsed = parseViofoFilename(row.basename);
-  if (parsed) return parsed.dayKey;
-  const d = new Date(row.timestamp * 1000);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return resolveDayKey(row.basename, row.group_name, row.timestamp, row.day_key);
 }
 
 function eventKindOf(row: ClipRow): ArchiveEventKind {
@@ -114,11 +112,11 @@ function buildKindWhere(filters: DayListFilters): string | null {
   const ro = filters.ro !== false;
   if (driving && parking && ro) return null;
   if (!driving && !parking && !ro) return '1 = 0';
-  const enabled: string[] = [];
-  if (driving) enabled.push("'normal'");
-  if (parking) enabled.push("'parking'");
-  if (ro) enabled.push("'ro'");
-  return `event_type IN (${enabled.join(', ')})`;
+  const clauses: string[] = [];
+  if (driving) clauses.push("(event_type IN ('normal', 'event') OR event_type IS NULL)");
+  if (parking) clauses.push("event_type = 'parking'");
+  if (ro) clauses.push("event_type = 'ro'");
+  return clauses.length === 1 ? clauses[0] : `(${clauses.join(' OR ')})`;
 }
 
 @Injectable()
@@ -195,7 +193,21 @@ export class ArchiveService implements OnModuleInit {
     const hasGpx = fs.existsSync(`${full}.gpx`) ? 1 : 0;
     const eventType = isRo ? 'ro' : parsed.eventType === 'parking' ? 'parking' : 'normal';
     const eventKind = isRo ? 'ro' : parsed.eventType;
-    upsert.run(full, parsed.basename, relDir === '' ? null : relDir, parsed.timestamp, parsed.camera, parsed.sequence, eventType, eventKind, sizeBytes, hasGpx, nowSec, defaultCameraId);
+    upsert.run(
+      full,
+      parsed.basename,
+      relDir === '' ? null : relDir,
+      parsed.dayKey,
+      parsed.timestamp,
+      parsed.camera,
+      parsed.sequence,
+      eventType,
+      eventKind,
+      sizeBytes,
+      hasGpx,
+      nowSec,
+      defaultCameraId,
+    );
     return full;
   }
 
@@ -227,24 +239,58 @@ export class ArchiveService implements OnModuleInit {
     }
   }
 
-  scan(rootDir?: string): { indexed: number; pruned: number } {
-    const root = rootDir ?? this.settings.get().recordings;
-    if (!fs.existsSync(root)) return { indexed: 0, pruned: 0 };
-
-    const seenPaths: string[] = [];
-    const nowSec = Math.floor(Date.now() / 1000);
-    const defaultCameraId = this.cameras.getDefaultId();
-    const upsert = this.db.sqlite.prepare(
+  private createClipUpsertStmt() {
+    return this.db.sqlite.prepare(
       `INSERT INTO clip_index (
-        path, basename, group_name, timestamp, camera, sequence,
+        path, basename, group_name, day_key, timestamp, camera, sequence,
         event_type, event_kind, size_bytes, has_gpx, scanned_at, camera_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(path) DO UPDATE SET
+        day_key = excluded.day_key,
         size_bytes = excluded.size_bytes,
         has_gpx = excluded.has_gpx,
         scanned_at = excluded.scanned_at,
         camera_id = COALESCE(clip_index.camera_id, excluded.camera_id)`,
     );
+  }
+
+  private recordScannedFile(
+    full: string,
+    fileName: string,
+    root: string,
+    dir: string,
+    nowSec: number,
+    defaultCameraId: number | null,
+    upsert: { run: (...args: unknown[]) => unknown },
+    prevRows: ReadonlyMap<string, { id: number; hasGpx: number; dayKey: string }>,
+    seenPaths: string[],
+    newIds: number[],
+    dirtyDays: Set<string>,
+  ): void {
+    const indexed = this.indexFile(full, root, dir, nowSec, defaultCameraId, upsert);
+    if (!indexed) return;
+    seenPaths.push(indexed);
+    const prev = prevRows.get(indexed);
+    const hasGpxNow = fs.existsSync(`${indexed}.gpx`) ? 1 : 0;
+    if (prev && prev.hasGpx === hasGpxNow) return;
+    const parsed = parseViofoFilename(fileName);
+    if (parsed) dirtyDays.add(parsed.dayKey);
+    if (!prev) {
+      const row = this.db.sqlite.prepare('SELECT id FROM clip_index WHERE path = ?').get(indexed) as { id: number } | undefined;
+      if (row) newIds.push(row.id);
+    }
+  }
+
+  private collectAffectedDaysForScan(
+    prevRows: ReadonlyMap<string, { id: number; hasGpx: number; dayKey: string }>,
+    root: string,
+  ): { seenPaths: string[]; newIds: number[]; dirtyDays: Set<string> } {
+    const seenPaths: string[] = [];
+    const newIds: number[] = [];
+    const dirtyDays = new Set<string>();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const defaultCameraId = this.cameras.getDefaultId();
+    const upsert = this.createClipUpsertStmt();
 
     const walk = (dir: string) => {
       let entries: fs.Dirent[];
@@ -258,22 +304,70 @@ export class ArchiveService implements OnModuleInit {
           if (!SKIP_DIRS.has(e.name)) walk(path.join(dir, e.name));
           continue;
         }
-        if (!e.isFile() || !e.name.toLowerCase().endsWith('.mp4')) continue;
-        const indexed = this.indexFile(path.join(dir, e.name), root, dir, nowSec, defaultCameraId, upsert);
-        if (indexed) seenPaths.push(indexed);
+        if (e.isFile() && e.name.toLowerCase().endsWith('.mp4')) {
+          this.recordScannedFile(path.join(dir, e.name), e.name, root, dir, nowSec, defaultCameraId, upsert, prevRows, seenPaths, newIds, dirtyDays);
+        }
       }
     };
 
     const tx = this.db.sqlite.transaction(() => walk(root));
     tx();
+    return { seenPaths, newIds, dirtyDays };
+  }
+
+  scan(rootDir?: string): { indexed: number; pruned: number } {
+    const root = rootDir ?? this.settings.get().recordings;
+    if (!fs.existsSync(root)) return { indexed: 0, pruned: 0 };
+
+    const existing = this.db.sqlite
+      .prepare(`SELECT id, path, has_gpx, ${SQL_DAY_EXPR} AS dk FROM clip_index`)
+      .all() as Array<{ id: number; path: string; has_gpx: number; dk: string }>;
+    const prevMap = new Map(existing.map((r) => [r.path, { id: r.id, hasGpx: r.has_gpx, dayKey: r.dk }]));
+
+    const { seenPaths, newIds, dirtyDays } = this.collectAffectedDaysForScan(prevMap, root);
+    const seenSet = new Set(seenPaths);
+    for (const [p, meta] of prevMap) {
+      if (!seenSet.has(p)) dirtyDays.add(meta.dayKey);
+    }
 
     const pruned = this.db.pruneClipIndexNotIn(seenPaths);
     this.examineUnindexedGpx();
-    const ids = this.db.sqlite.prepare('SELECT id FROM clip_index').all() as Array<{ id: number }>;
-    for (const row of ids) this.derive.enqueue(row.id, 1);
+    for (const id of newIds) this.derive.enqueue(id, 1);
+
+    // Ensure any day with GPX that lacks journey_summaries gets built too
+    const missingSummaryDays = this.db.sqlite
+      .prepare(
+        `SELECT DISTINCT ${SQL_DAY_EXPR} AS dk FROM clip_index
+         WHERE has_gpx = 1 AND ${SQL_DAY_EXPR} NOT IN (SELECT DISTINCT day_key FROM journey_summaries)`,
+      )
+      .all() as Array<{ dk: string }>;
+    for (const m of missingSummaryDays) dirtyDays.add(m.dk);
+
+    for (const day of dirtyDays) this.refreshDayJourneySummaries(day);
 
     this.hub.broadcast({ type: 'archive_changed', data: { clip_count: seenPaths.length } });
     return { indexed: seenPaths.length, pruned };
+  }
+
+  indexSingleFile(fullPath: string, cameraId?: number | null): { id: number; dayKey: string } | null {
+    if (!fs.existsSync(fullPath)) return null;
+    const root = this.settings.get().recordings;
+    const dir = path.dirname(fullPath);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const targetCamId = cameraId ?? this.cameras.getDefaultId();
+    const upsert = this.createClipUpsertStmt();
+    const indexed = this.indexFile(fullPath, root, dir, nowSec, targetCamId, upsert);
+    if (!indexed) return null;
+    const row = this.db.sqlite.prepare('SELECT * FROM clip_index WHERE path = ?').get(indexed) as ClipRow | undefined;
+    if (!row) return null;
+    if (row.has_gpx && isGpsCamera(row.camera)) {
+      this.indexClipGpxAnomalies(row, this.settings.get().ANOMALY_BRAKE_G);
+    }
+    this.derive.enqueue(row.id, 1);
+    const dayKey = dayKeyOf(row);
+    this.refreshDayJourneySummaries(dayKey);
+    this.emitArchiveChanged();
+    return { id: row.id, dayKey };
   }
 
   async extractGpsForArchive(force = false): Promise<{ scanned: number; extracted: number }> {
@@ -281,6 +375,7 @@ export class ArchiveService implements OnModuleInit {
       ? 'SELECT * FROM clip_index'
       : 'SELECT * FROM clip_index WHERE has_gpx = 0';
     const rows = this.db.sqlite.prepare(sql).all() as ClipRow[];
+    const dirtyDays = new Set<string>();
     let scanned = 0;
     let extracted = 0;
     for (const r of rows) {
@@ -294,12 +389,14 @@ export class ArchiveService implements OnModuleInit {
           fs.writeFileSync(`${r.path}.gpx`, generateGpx(pts));
           this.db.sqlite.prepare('UPDATE clip_index SET has_gpx = 1, gps_examined = 0 WHERE id = ?').run(r.id);
           this.indexClipGpxAnomalies(r, this.settings.get().ANOMALY_BRAKE_G);
+          dirtyDays.add(dayKeyOf(r));
           extracted += 1;
         }
       } finally {
         fr.close();
       }
     }
+    for (const day of dirtyDays) this.refreshDayJourneySummaries(day);
     return { scanned, extracted };
   }
 
@@ -385,52 +482,94 @@ export class ArchiveService implements OnModuleInit {
     return { wSql: where.length ? `WHERE ${where.join(' AND ')}` : '', params };
   }
 
-  private accumulateDayCard(
-    byDay: Map<string, ArchiveDayCardDto>,
-    r: ClipRow,
-    anomaliesMap: Map<number, ClipAnomalyDto[]>,
-    remote: { pending: Map<string, number>; skipped: Map<string, number> },
-  ): void {
-    const day = dayKeyOf(r);
-    const card = byDay.get(day) ?? {
-      day, clip_count: 0, driving_count: 0, parking_count: 0, ro_count: 0,
-      event_count: 0, anomaly_count: 0, gpx_count: 0, first_ts: null, last_ts: null,
-      total_bytes: 0, remote_count: remote.pending.get(day) ?? 0,
-      geofence_skipped_count: remote.skipped.get(day) ?? 0, completion_pct: 100,
-    };
-    const kind = eventKindOf(r);
-    card.clip_count += 1;
-    card.total_bytes += r.size_bytes ?? 0;
-    card.gpx_count += r.has_gpx ? 1 : 0;
-    card.anomaly_count += anomaliesMap.get(r.id)?.length ?? 0;
-    if (kind === 'ro') card.ro_count += 1;
-    else if (kind === 'parking') card.parking_count += 1;
-    else card.driving_count += 1;
-    if (kind === 'event') card.event_count += 1;
-    card.first_ts = card.first_ts === null ? r.timestamp : Math.min(card.first_ts, r.timestamp);
-    card.last_ts = card.last_ts === null ? r.timestamp : Math.max(card.last_ts, r.timestamp);
-    byDay.set(day, card);
+  private anomalyCountsByDay(days: readonly string[], cameraId?: number): Map<string, number> {
+    const map = new Map<string, number>();
+    if (days.length === 0) return map;
+    const camClause = cameraId ? ' AND c.camera_id = ?' : '';
+    const args: unknown[] = cameraId ? [JSON.stringify(days.map(String)), cameraId] : [JSON.stringify(days.map(String))];
+    const rows = this.db.sqlite
+      .prepare(
+        `SELECT ${SQL_DAY_EXPR} AS dk, COUNT(*) AS n
+         FROM clip_anomalies a
+         JOIN clip_index c ON c.id = a.clip_id
+         WHERE ${SQL_DAY_EXPR} IN (SELECT value FROM json_each(?))${camClause}
+         GROUP BY dk`,
+      )
+      .all(...args) as Array<{ dk: string; n: number }>;
+    for (const r of rows) map.set(r.dk, r.n);
+    return map;
   }
 
   listDaysDetailed(filters: DayListFilters = {}): { total: number; page: number; per_page: number; days: ArchiveDayCardDto[] } {
     const { wSql, params } = this.buildDayFilterClause(filters);
-    const rows = this.db.sqlite.prepare(`SELECT * FROM clip_index ${wSql}`).all(...params) as ClipRow[];
-    const anomaliesMap = this.anomaliesByClipId(rows.map((r) => r.id));
-    const remote = this.remoteCountsByDay();
-    const byDay = new Map<string, ArchiveDayCardDto>();
-    for (const r of rows) this.accumulateDayCard(byDay, r, anomaliesMap, remote);
-
-    const cards = [...byDay.values()].map((c) => ({
-      ...c,
-      completion_pct: c.clip_count + c.remote_count > 0 ? Math.round((c.clip_count / (c.clip_count + c.remote_count)) * 100) : 100,
-    }));
-    const desc = (filters.sort ?? 'desc') !== 'asc';
-    cards.sort((a, b) => (desc ? b.day.localeCompare(a.day) : a.day.localeCompare(b.day)));
+    const totalRow = this.db.sqlite
+      .prepare(`SELECT COUNT(DISTINCT ${SQL_DAY_EXPR}) AS n FROM clip_index ${wSql}`)
+      .get(...params) as { n: number };
+    const total = totalRow.n ?? 0;
 
     const page = Math.max(1, filters.page ?? 1);
     const perPage = Math.max(1, Math.min(100, filters.perPage ?? 50));
     const offset = (page - 1) * perPage;
-    return { total: cards.length, page, per_page: perPage, days: cards.slice(offset, offset + perPage) };
+    const dir = (filters.sort ?? 'desc') !== 'asc' ? 'DESC' : 'ASC';
+
+    const aggRows = this.db.sqlite
+      .prepare(
+        `SELECT
+          ${SQL_DAY_EXPR} AS day,
+          COUNT(*) AS clip_count,
+          SUM(CASE WHEN event_kind = 'ro' OR event_type = 'ro' THEN 1 ELSE 0 END) AS ro_count,
+          SUM(CASE WHEN event_kind = 'parking' OR event_type = 'parking' THEN 1 ELSE 0 END) AS parking_count,
+          SUM(CASE WHEN event_kind = 'event' THEN 1 ELSE 0 END) AS event_count,
+          SUM(CASE WHEN (event_kind IS NULL OR event_kind NOT IN ('ro', 'parking')) AND (event_type IS NULL OR event_type NOT IN ('ro', 'parking')) THEN 1 ELSE 0 END) AS driving_count,
+          SUM(CASE WHEN has_gpx = 1 THEN 1 ELSE 0 END) AS gpx_count,
+          MIN(timestamp) AS first_ts,
+          MAX(timestamp) AS last_ts,
+          COALESCE(SUM(size_bytes), 0) AS total_bytes
+         FROM clip_index
+         ${wSql}
+         GROUP BY day
+         ORDER BY day ${dir}
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, perPage, offset) as Array<{
+      day: string;
+      clip_count: number;
+      ro_count: number;
+      parking_count: number;
+      event_count: number;
+      driving_count: number;
+      gpx_count: number;
+      first_ts: number | null;
+      last_ts: number | null;
+      total_bytes: number;
+    }>;
+
+    const remote = this.remoteCountsByDay();
+    const anomCounts = this.anomalyCountsByDay(
+      aggRows.map((r) => r.day),
+      filters.cameraId,
+    );
+    const days: ArchiveDayCardDto[] = aggRows.map((r) => {
+      const remPending = remote.pending.get(r.day) ?? 0;
+      const denom = r.clip_count + remPending;
+      return {
+        day: r.day,
+        clip_count: r.clip_count,
+        driving_count: r.driving_count,
+        parking_count: r.parking_count,
+        ro_count: r.ro_count,
+        event_count: r.event_count,
+        anomaly_count: anomCounts.get(r.day) ?? 0,
+        gpx_count: r.gpx_count,
+        first_ts: r.first_ts,
+        last_ts: r.last_ts,
+        total_bytes: r.total_bytes,
+        remote_count: remPending,
+        geofence_skipped_count: remote.skipped.get(r.day) ?? 0,
+        completion_pct: denom > 0 ? Math.round((r.clip_count / denom) * 100) : 100,
+      };
+    });
+    return { total, page, per_page: perPage, days };
   }
 
   getAllDayRows(day: string): ClipRow[] {
@@ -484,18 +623,7 @@ export class ArchiveService implements OnModuleInit {
     });
   }
 
-  getDayDetail(
-    day: string,
-    filters?: { driving?: boolean; parking?: boolean; ro?: boolean; cameraId?: number },
-  ): ArchiveDayDetailDto {
-    const rawRows = this.getAllDayRows(day).filter((r) => {
-      if (filters?.cameraId && r.camera_id !== filters.cameraId) return false;
-      const k = eventKindOf(r);
-      if (k === 'ro') return filters?.ro !== false;
-      if (k === 'parking') return filters?.parking !== false;
-      return filters?.driving !== false;
-    });
-
+  private buildDayDetailFromRows(day: string, rawRows: ClipRow[]): ArchiveDayDetailDto {
     const captures = this.toCaptureGroups(rawRows);
     const points: GpsPoint[] = [];
     for (const r of rawRows) {
@@ -514,48 +642,184 @@ export class ArchiveService implements OnModuleInit {
     return { day, captures, journeys, stops };
   }
 
+  getDayDetail(
+    day: string,
+    filters?: { driving?: boolean; parking?: boolean; ro?: boolean; cameraId?: number },
+  ): ArchiveDayDetailDto {
+    const rawRows = this.getAllDayRows(day).filter((r) => {
+      if (filters?.cameraId && r.camera_id !== filters.cameraId) return false;
+      const k = eventKindOf(r);
+      if (k === 'ro') return filters?.ro !== false;
+      if (k === 'parking') return filters?.parking !== false;
+      return filters?.driving !== false;
+    });
+    return this.buildDayDetailFromRows(day, rawRows);
+  }
+
+  private toSummaryRow(
+    day: string,
+    camId: number | null,
+    j: ArchiveDayDetailDto['journeys'][number],
+    capByKey: ReadonlyMap<number, ArchiveCaptureGroupDto>,
+    captures: readonly ArchiveCaptureGroupDto[],
+  ): Record<string, unknown> {
+    let matched = j.capture_keys
+      .map((k) => capByKey.get(k))
+      .filter((c): c is ArchiveCaptureGroupDto => Boolean(c));
+    if (matched.length === 0) {
+      matched = captures.filter((c) => c.key_ts + c.duration_s >= j.start_ts && c.key_ts <= j.end_ts);
+    }
+    const firstCap = matched[0];
+    const previewClipId = firstCap?.slots.front?.id ?? Object.values(firstCap?.slots ?? {})[0]?.id ?? null;
+    return {
+      day_key: day,
+      camera_id: camId,
+      journey_idx: j.index,
+      start_ts: j.start_ts,
+      end_ts: j.end_ts,
+      start_lat: j.start_lat,
+      start_lon: j.start_lon,
+      end_lat: j.end_lat,
+      end_lon: j.end_lon,
+      start_label: j.start_label,
+      end_label: j.end_label,
+      start_place_kind: j.start_place_kind,
+      end_place_kind: j.end_place_kind,
+      distance_m: j.distance_m,
+      duration_s: j.duration_s,
+      max_speed_mps: j.max_speed_mps,
+      avg_speed_mps: j.avg_speed_mps,
+      anomaly_count: j.anomaly_count,
+      clip_count: matched.length,
+      preview_clip_id: previewClipId,
+      capture_keys_json: JSON.stringify(j.capture_keys),
+    };
+  }
+
+  private buildSummaryRowsForDay(day: string): Array<Record<string, unknown>> {
+    const rawRows = this.getAllDayRows(day);
+    if (rawRows.length === 0) return [];
+    const byCam = new Map<number | null, ClipRow[]>();
+    for (const r of rawRows) {
+      const camId = r.camera_id ?? null;
+      const bucket = byCam.get(camId);
+      if (bucket) bucket.push(r);
+      else byCam.set(camId, [r]);
+    }
+    const out: Array<Record<string, unknown>> = [];
+    for (const [camId, bucketRows] of byCam) {
+      const detail = this.buildDayDetailFromRows(day, bucketRows);
+      const capByKey = new Map(detail.captures.map((c) => [c.key_ts, c]));
+      for (const j of detail.journeys) {
+        out.push(this.toSummaryRow(day, camId, j, capByKey, detail.captures));
+      }
+    }
+    return out;
+  }
+
+  refreshDayJourneySummaries(day: string): void {
+    const rows = this.buildSummaryRowsForDay(day);
+    const ins = this.db.sqlite.prepare(
+      `INSERT INTO journey_summaries (
+        day_key, camera_id, journey_idx, start_ts, end_ts,
+        start_lat, start_lon, end_lat, end_lon,
+        start_label, end_label, start_place_kind, end_place_kind,
+        distance_m, duration_s, max_speed_mps, avg_speed_mps,
+        anomaly_count, clip_count, preview_clip_id, capture_keys_json
+      ) VALUES (
+        @day_key, @camera_id, @journey_idx, @start_ts, @end_ts,
+        @start_lat, @start_lon, @end_lat, @end_lon,
+        @start_label, @end_label, @start_place_kind, @end_place_kind,
+        @distance_m, @duration_s, @max_speed_mps, @avg_speed_mps,
+        @anomaly_count, @clip_count, @preview_clip_id, @capture_keys_json
+      )`,
+    );
+    const tx = this.db.sqlite.transaction(() => {
+      this.db.sqlite.prepare('DELETE FROM journey_summaries WHERE day_key = ?').run(day);
+      for (const r of rows) ins.run(r);
+    });
+    tx();
+  }
+
+  private ensureJourneySummariesPopulated(): void {
+    const summaryCount = (this.db.sqlite.prepare('SELECT COUNT(*) AS n FROM journey_summaries').get() as { n: number }).n;
+    if (summaryCount > 0) return;
+    const gpxDays = this.db.sqlite
+      .prepare(`SELECT DISTINCT ${SQL_DAY_EXPR} AS d FROM clip_index WHERE has_gpx = 1`)
+      .all() as Array<{ d: string }>;
+    for (const { d } of gpxDays) {
+      if (d) this.refreshDayJourneySummaries(d);
+    }
+  }
+
   listJourneys(opts?: { cameraId?: number; q?: string; limit?: number }): {
     total: number;
     journeys: JourneyListItemDto[];
   } {
-    const where = opts?.cameraId ? 'has_gpx = 1 AND camera_id = ?' : 'has_gpx = 1';
-    const dayRows = this.db.sqlite
-      .prepare(`SELECT DISTINCT ${SQL_DAY_EXPR} AS d FROM clip_index WHERE ${where} ORDER BY d DESC`)
-      .all(...(opts?.cameraId ? [opts.cameraId] : [])) as Array<{ d: string }>;
-
-    const needle = opts?.q?.trim().toLowerCase() ?? '';
-    const items: JourneyListItemDto[] = [];
-
-    for (const { d } of dayRows) {
-      if (!d) continue;
-      const detail = this.getDayDetail(d, { cameraId: opts?.cameraId });
-      const capByKey = new Map(detail.captures.map((c) => [c.key_ts, c]));
-
-      for (const j of detail.journeys) {
-        if (needle) {
-          const hay = `${j.day} ${j.start_label ?? ''} ${j.end_label ?? ''}`.toLowerCase();
-          if (!hay.includes(needle)) continue;
-        }
-        let matched = j.capture_keys
-          .map((k) => capByKey.get(k))
-          .filter((c): c is ArchiveCaptureGroupDto => Boolean(c));
-        if (matched.length === 0) {
-          matched = detail.captures.filter((c) => c.key_ts + c.duration_s >= j.start_ts && c.key_ts <= j.end_ts);
-        }
-        const firstCap = matched[0];
-        const previewClipId = firstCap?.slots.front?.id ?? Object.values(firstCap?.slots ?? {})[0]?.id ?? null;
-        const { points: _pts, ...rest } = j;
-        items.push({
-          ...rest,
-          clip_count: matched.length,
-          preview_clip_id: previewClipId,
-        });
-      }
+    this.ensureJourneySummariesPopulated();
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (opts?.cameraId) {
+      where.push('camera_id = ?');
+      params.push(opts.cameraId);
     }
-
-    items.sort((a, b) => b.start_ts - a.start_ts);
+    const needle = opts?.q?.trim();
+    if (needle) {
+      const like = `%${needle}%`;
+      where.push("(day_key LIKE ? OR COALESCE(start_label, '') LIKE ? OR COALESCE(end_label, '') LIKE ?)");
+      params.push(like, like, like);
+    }
+    const wSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
     const maxItems = Math.max(1, Math.min(300, opts?.limit ?? 100));
-    return { total: items.length, journeys: items.slice(0, maxItems) };
+    const total = (this.db.sqlite.prepare(`SELECT COUNT(*) AS n FROM journey_summaries ${wSql}`).get(...params) as { n: number }).n;
+    const rows = this.db.sqlite
+      .prepare(`SELECT * FROM journey_summaries ${wSql} ORDER BY start_ts DESC LIMIT ?`)
+      .all(...params, maxItems) as Array<{
+      day_key: string;
+      journey_idx: number;
+      start_ts: number;
+      end_ts: number;
+      start_lat: number;
+      start_lon: number;
+      end_lat: number;
+      end_lon: number;
+      start_label: string | null;
+      end_label: string | null;
+      start_place_kind: JourneyListItemDto['start_place_kind'];
+      end_place_kind: JourneyListItemDto['end_place_kind'];
+      distance_m: number;
+      duration_s: number;
+      max_speed_mps: number;
+      avg_speed_mps: number;
+      anomaly_count: number;
+      clip_count: number;
+      preview_clip_id: number | null;
+      capture_keys_json: string;
+    }>;
+
+    const journeys: JourneyListItemDto[] = rows.map((r) => ({
+      index: r.journey_idx,
+      day: r.day_key,
+      start_ts: r.start_ts,
+      end_ts: r.end_ts,
+      start_lat: r.start_lat,
+      start_lon: r.start_lon,
+      end_lat: r.end_lat,
+      end_lon: r.end_lon,
+      start_label: r.start_label,
+      end_label: r.end_label,
+      start_place_kind: r.start_place_kind,
+      end_place_kind: r.end_place_kind,
+      distance_m: r.distance_m,
+      duration_s: r.duration_s,
+      max_speed_mps: r.max_speed_mps,
+      avg_speed_mps: r.avg_speed_mps,
+      anomaly_count: r.anomaly_count,
+      clip_count: r.clip_count,
+      preview_clip_id: r.preview_clip_id,
+      capture_keys: JSON.parse(r.capture_keys_json) as number[],
+    }));
+    return { total, journeys };
   }
 
   listAllDayKeys(): string[] {
@@ -565,11 +829,17 @@ export class ArchiveService implements OnModuleInit {
     return rows.map((r) => r.d).filter(Boolean);
   }
 
+  private emitArchiveChanged(): void {
+    const cnt = (this.db.sqlite.prepare('SELECT COUNT(*) AS n FROM clip_index').get() as { n: number }).n;
+    this.hub.broadcast({ type: 'archive_changed', data: { clip_count: cnt } });
+  }
+
   setClipsLocked(clipIds: readonly number[], locked: boolean): number {
     if (clipIds.length === 0) return 0;
     const res = this.db.sqlite
       .prepare('UPDATE clip_index SET locked = ? WHERE id IN (SELECT value FROM json_each(?))')
       .run(locked ? 1 : 0, JSON.stringify(clipIds.map(String)));
+    if (res.changes > 0) this.emitArchiveChanged();
     return res.changes;
   }
 
@@ -580,6 +850,7 @@ export class ArchiveService implements OnModuleInit {
       clipIds.map(String),
     );
     const root = this.settings.get().recordings;
+    const dirtyDays = new Set<string>();
     let deleted = 0;
     let refused = 0;
     for (const r of rows) {
@@ -588,9 +859,12 @@ export class ArchiveService implements OnModuleInit {
         continue;
       }
       if (purgeClipArtifactsAndRows(this.db.sqlite, root, r.id, r.path)) {
+        dirtyDays.add(dayKeyOf(r));
         deleted += 1;
       }
     }
+    for (const d of dirtyDays) this.refreshDayJourneySummaries(d);
+    if (deleted > 0) this.emitArchiveChanged();
     return { deleted, refused };
   }
 }

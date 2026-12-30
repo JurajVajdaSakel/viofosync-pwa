@@ -9,7 +9,7 @@ This runbook walks through a **zero-re-download, drop-in upgrade** from **ViofoS
 | Area | v2 (Current) | v3 (Upgraded) |
 | :--- | :--- | :--- |
 | **Runtime** | Python 3.12 + FastAPI + Uvicorn | Node 24 LTS + NestJS 12 + Fastify |
-| **Frontend** | Vanilla JS + CDN Leaflet | Angular 22 PWA + PrimeNG 22 + Tailwind v4 + bundled MapLibre GL |
+| **Frontend** | Vanilla JS + CDN Leaflet | Angular 22 PWA + Tailwind v4 + bundled MapLibre GL |
 | **Video Streaming** | Optional separate `viofosync-nginx` container | **Built into Fastify** (native `sendfile` + `206` ranges + Safari abort cleanup) |
 | **FFmpeg / GPU** | `jellyfin-ffmpeg7` (QSV/VAAPI) | **Same `jellyfin-ffmpeg7`** (Gen 9.5 Gemini Lake QSV + VAAPI + NVENC + VideoToolbox) |
 | **`/config` Volume** | `config.json` + `viofosync.db` (WAL) | **100% reused in place** (auto-backed up to `viofosync.db.v2.bak` before additive migration) |
@@ -31,7 +31,7 @@ BACKUP_DIR="/volume1/docker/viofosync/backups/pre-v3-${STAMP}"
 mkdir -p "$BACKUP_DIR"
 
 # Stop the running container cleanly so WAL flushes to viofosync.db
-docker compose -f /volume1/docker/viofosync/docker-compose.yml stop viofosync
+docker compose -f /volume1/docker/viofosync/compose.yaml stop viofosync
 
 # Snapshot config.json and the SQLite state database
 cp -a "$CONFIG_DIR/config.json" "$BACKUP_DIR/"
@@ -55,11 +55,11 @@ stat -c '%g' /dev/dri/renderD128
 # Common value on Synology DSM 7 (e.g., DS920+): 937
 ```
 
-Note that number for `group_add` in `docker-compose.yml`.
+Note that number for `group_add` in `compose.yaml`.
 
 ---
 
-## Step 3: Update `docker-compose.yml`
+## Step 3: Update `compose.yaml`
 
 Remove the optional `nginx` sidecar service (no longer needed!) and restore `ports: ["8080:8080"]` directly on `viofosync`. Keep your exact `volumes`, `PUID`, `PGID`, `TZ`, `devices`, and `group_add`.
 
@@ -136,7 +136,7 @@ docker compose logs -f viofosync
 
 ### What Happens Automatically on First Boot of v3
 1. **Privilege & GPU setup**: `setuid.sh` maps `PUID`/`PGID` and adds `dashcam` to the `/dev/dri/renderD128` group (`937`), then drops privileges with `exec gosu dashcam` so supplementary groups remain active.
-2. **Automatic DB backup**: When Drizzle detects an existing v2 `viofosync.db`, it creates `/config/viofosync.db.v2.bak` atomically before migrating.
+2. **Automatic DB backup**: When the migrator detects an existing v2 `viofosync.db`, it creates `/config/viofosync.db.v2.bak` atomically before migrating.
 3. **Additive schema migration**: All existing tables (`clip_index`, `download_queue`, `export_jobs`, `derive_queue`, `geocode_cache`, `kv`, `app_log`) are preserved untouched. New v3 tables (`cameras`, `editor_projects`, `share_links`, `clip_anomalies`, `clip_waveforms`) are added idempotently, and your existing `ADDRESS` / `ADDRESS_FALLBACK` settings are seeded as the default vehicle row in `cameras`.
 4. **Hardware encoder probe**: Startup runs a 1-frame encode test against `qsv`, `vaapi`, `nvenc`, `videotoolbox`, and `software` (for both H.264 and HEVC) and logs available accelerators.
 5. **Fast startup**: Existing `.MP4` files, `.gpx` sidecars, `.thumbs`, `.filmstrips`, `.exports`, and `.triage` skeletons are reused immediately. New optional `.proxies` (540p scrub proxies) and `.waveforms` generate lazily/eagerly in the background without blocking playback.
@@ -178,6 +178,6 @@ cp -a /volume1/docker/viofosync/backups/pre-v3-<STAMP>/config.json /volume1/dock
 cp -a /volume1/docker/viofosync/backups/pre-v3-<STAMP>/viofosync.db /volume1/docker/viofosync/config/
 rm -f /volume1/docker/viofosync/config/viofosync.db-wal /volume1/docker/viofosync/config/viofosync.db-shm
 
-# Point docker-compose.yml back to robxyz/viofosync:2 (and re-enable nginx if desired)
+# Point compose.yaml back to robxyz/viofosync:2 (and re-enable nginx if desired)
 docker compose up -d
 ```

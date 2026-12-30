@@ -90,6 +90,7 @@ export interface DetectedEncodersDto {
   ffprobe_available: boolean;
   encoders: string[];
   has_drawtext: boolean;
+  has_ass?: boolean;
   preferred_h264: string;
   preferred_hevc: string;
   preferred_webm: string;

@@ -16,6 +16,7 @@ export interface SetupStatusDto {
   unconfigured: boolean;
   theme: 'system' | 'light' | 'dark';
   instance_name: string;
+  geocode_enabled?: boolean;
 }
 
 export interface SettingsResponseDto {
@@ -133,6 +134,7 @@ export interface QueueItemDto {
   locked: boolean;
   remote_complete: number | null;
   is_ro: boolean;
+  camera_id?: number | null;
   held?: boolean;
   stranded?: boolean;
 }

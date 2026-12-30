@@ -1,13 +1,17 @@
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { Inject, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { isGpsCamera, type FilmstripMetaDto, type WaveformPeaksDto } from '@viofosync/shared';
+import { resolveMediaBinary } from '../common/media-binary.js';
 import { AsyncSemaphore } from '../common/semaphore.js';
 import { SettingsService } from '../config/settings.service.js';
 import { DbService } from '../db/db.service.js';
+import { detectDriRenderNode, EncoderProbeService } from '../exports/encoder-probe.service.js';
 import { parseMp4Duration } from '../gps/mp4-gps.js';
 import { FileRangeReader } from '../novatek/novatek.service.js';
+
+export { resolveMediaBinary };
 
 const FILMSTRIP_INTERVAL_S = 8;
 const FILMSTRIP_TILE_W = 160;
@@ -16,25 +20,6 @@ const WAVEFORM_SAMPLE_RATE = 2000;
 const WAVEFORM_BUCKETS_PER_SEC = 10;
 const MAX_FFMPEG_CONCURRENCY = 2;
 const PROCESS_BOOT_MS = Date.now();
-
-export function resolveMediaBinary(name: 'ffmpeg' | 'ffprobe'): string | null {
-  const pathDirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
-  const candidates = [
-    ...pathDirs.map((d) => path.join(d, name)),
-    `/usr/local/bin/${name}`,
-    `/opt/homebrew/bin/${name}`,
-    `/usr/lib/jellyfin-ffmpeg/${name}`,
-  ];
-  for (const c of candidates) {
-    try {
-      fs.accessSync(c, fs.constants.X_OK);
-      return c;
-    } catch {
-      // Keep checking
-    }
-  }
-  return null;
-}
 
 function runExec(bin: string, args: readonly string[], timeoutMs: number): Promise<{ code: number; stdout: Buffer; stderr: string }> {
   return new Promise((resolve) => {
@@ -122,11 +107,21 @@ export class DeriveService implements OnModuleInit, OnModuleDestroy {
   constructor(
     @Inject(SettingsService) private readonly settings: SettingsService,
     @Inject(DbService) private readonly db: DbService,
+    @Optional() @Inject(EncoderProbeService) private readonly encoderProbe?: EncoderProbeService,
   ) {}
 
   onModuleInit(): void {
+    this.reconcileOrphans();
     if (process.env.VIOFOSYNC_DISABLE_WORKERS === '1') return;
     this.scheduleDrain(4_000);
+  }
+
+  reconcileOrphans(): number {
+    const now = Math.floor(Date.now() / 1000);
+    const res = this.db.sqlite
+      .prepare("UPDATE derive_queue SET state = 'pending', updated_at = ? WHERE state = 'running'")
+      .run(now);
+    return res.changes;
   }
 
   onModuleDestroy(): void {
@@ -355,6 +350,24 @@ export class DeriveService implements OnModuleInit, OnModuleDestroy {
         ['-loglevel', 'error', '-i', videoPath, '-vn', '-ac', '1', '-ar', String(WAVEFORM_SAMPLE_RATE), '-f', 's16le', 'pipe:1'],
         30_000,
       );
+      if (res.code !== 0) {
+        const ffprobe = resolveMediaBinary('ffprobe');
+        let genuinelyNoAudio = false;
+        if (ffprobe) {
+          const probe = await runExec(
+            ffprobe,
+            ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', videoPath],
+            10_000,
+          );
+          if (probe.code === 0 && probe.stdout.toString('utf8').trim() === '') {
+            genuinelyNoAudio = true;
+          }
+        }
+        if (!genuinelyNoAudio) {
+          markFailed(fail);
+          return null;
+        }
+      }
       const peaks = res.code === 0 ? computeNormalizedPeaks(res.stdout, WAVEFORM_SAMPLE_RATE, WAVEFORM_BUCKETS_PER_SEC) : [];
       const payload: WaveformPeaksDto = {
         clip_id: clipId,
@@ -377,21 +390,59 @@ export class DeriveService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  ensureScrubProxy(clipId: number, videoPath: string): Promise<string | null> {
+  private buildProxyHwAttempt(encoder: string, videoPath: string, tmp: string): { args: string[]; timeoutMs: number } | null {
+    const commonOut = ['-g', '15', '-bf', '0', '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', tmp];
+    if (encoder === 'h264_qsv') {
+      return {
+        args: ['-loglevel', 'error', '-y', '-i', videoPath, '-vf', 'scale=960:-2,format=nv12', '-c:v', 'h264_qsv', '-global_quality', '27', ...commonOut],
+        timeoutMs: 120_000,
+      };
+    }
+    if (encoder === 'h264_vaapi') {
+      return {
+        args: ['-loglevel', 'error', '-y', '-vaapi_device', detectDriRenderNode(), '-i', videoPath, '-vf', 'scale=960:-2,format=nv12,hwupload', '-c:v', 'h264_vaapi', '-rc_mode', 'CQP', '-qp', '27', ...commonOut],
+        timeoutMs: 120_000,
+      };
+    }
+    if (encoder === 'h264_nvenc') {
+      return {
+        args: ['-loglevel', 'error', '-y', '-i', videoPath, '-vf', 'scale=960:-2', '-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '27', '-pix_fmt', 'yuv420p', ...commonOut],
+        timeoutMs: 120_000,
+      };
+    }
+    if (encoder === 'h264_videotoolbox') {
+      return {
+        args: ['-loglevel', 'error', '-y', '-i', videoPath, '-vf', 'scale=960:-2', '-c:v', 'h264_videotoolbox', '-q:v', '55', '-pix_fmt', 'yuv420p', ...commonOut],
+        timeoutMs: 120_000,
+      };
+    }
+    return null;
+  }
+
+  async ensureScrubProxy(clipId: number, videoPath: string): Promise<string | null> {
     const out = this.proxyPath(clipId);
     const tmp = `${out}.part.mp4`;
-    return this.runAtomicFfmpegJob(out, videoPath, 'part.mp4', [
-      {
-        args: [
-          '-loglevel', 'error', '-y', '-i', videoPath,
-          '-vf', 'scale=960:-2',
-          '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27', '-g', '15', '-bf', '0', '-pix_fmt', 'yuv420p',
-          '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart',
-          tmp,
-        ],
-        timeoutMs: 120_000,
-      },
-    ]);
+    const attempts: Array<{ args: string[]; timeoutMs: number }> = [];
+    if (this.encoderProbe) {
+      try {
+        const detected = await this.encoderProbe.probe();
+        const hw = this.buildProxyHwAttempt(detected.preferred_h264, videoPath, tmp);
+        if (hw) attempts.push(hw);
+      } catch {
+        // Fall through to software x264
+      }
+    }
+    attempts.push({
+      args: [
+        '-loglevel', 'error', '-y', '-i', videoPath,
+        '-vf', 'scale=960:-2',
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27', '-g', '15', '-bf', '0', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart',
+        tmp,
+      ],
+      timeoutMs: 120_000,
+    });
+    return this.runAtomicFfmpegJob(out, videoPath, 'part.mp4', attempts);
   }
 
   private async deriveOneItem(
