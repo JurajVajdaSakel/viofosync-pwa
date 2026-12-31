@@ -5,6 +5,7 @@ import { XMLParser } from 'fast-xml-parser';
 import { request as undiciRequest } from 'undici';
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  CMD_AUTO_POWER_OFF,
   CMD_DELETE_ONE_FILE,
   CMD_DISK_FREE_SPACE,
   CMD_FILE_LIST,
@@ -35,6 +36,7 @@ import {
   CMD_WATERMARK_CUSTOM,
   CMD_WATERMARK_CUSTOM_TXT,
   CMD_WATERMARK_PLATE_NUMBER,
+  CMD_WIFI_FREQUENCY,
   DESTRUCTIVE_CMDS,
   GEOFENCE_KEY,
   GEOFENCE_RADIUS_MAX_M,
@@ -56,6 +58,7 @@ import {
   type CameraGpsDto,
   type CameraHdrScheduleDto,
   type CameraInfoDto,
+  type CameraPowerOffResultDto,
   type CameraWatermarksDto,
   type ClockSyncResultDto,
   type ListingMode,
@@ -491,14 +494,75 @@ export class NovatekService {
     return pairs;
   }
 
-  async readRecordState(address: string): Promise<number | null> {
+  async readSyncStatusFlags(address: string): Promise<{ recordState: number | null; autoPowerOff: number | null }> {
     try {
       const pairs = await this.readStatusPairs(address);
-      const found = pairs.find(([cmd]) => cmd === CMD_RECORD_STATE);
-      return found ? found[1] : null;
+      const rec = pairs.find(([cmd]) => cmd === CMD_RECORD_STATE);
+      const autoOff = pairs.find(([cmd]) => cmd === CMD_AUTO_POWER_OFF);
+      return {
+        recordState: rec ? rec[1] : null,
+        autoPowerOff: autoOff ? autoOff[1] : null,
+      };
     } catch {
-      return null;
+      return { recordState: null, autoPowerOff: null };
     }
+  }
+
+  async readRecordState(address: string): Promise<number | null> {
+    return (await this.readSyncStatusFlags(address)).recordState;
+  }
+
+  async disarmAutoPowerOff(address: string): Promise<boolean> {
+    const tags = await this.sendTags(address, CMD_AUTO_POWER_OFF, { par: 0 });
+    return parseStatusOk(tags);
+  }
+
+  async powerOffCamera(address: string): Promise<CameraPowerOffResultDto> {
+    const armTags = await this.sendTags(address, CMD_AUTO_POWER_OFF, { par: 1 });
+    if (!parseStatusOk(armTags)) {
+      return {
+        ok: false,
+        auto_power_off_armed: false,
+        recording_stopped: false,
+        wifi_disabled: false,
+        message: 'Camera rejected auto power-off (cmd=3007=1).',
+      };
+    }
+    const stopTags = await this.sendTags(address, CMD_RECORD_STATE, { par: 0 });
+    if (!parseStatusOk(stopTags)) {
+      try {
+        await this.disarmAutoPowerOff(address);
+      } catch {
+        // Best-effort rollback
+      }
+      return {
+        ok: false,
+        auto_power_off_armed: false,
+        recording_stopped: false,
+        wifi_disabled: false,
+        message: 'Camera refused to stop recording (cmd=2001=0); disarmed auto power-off.',
+      };
+    }
+    let wifiDisabled = false;
+    try {
+      const wifiTags = await this.sendTags(address, CMD_WIFI_FREQUENCY, { par: 0 });
+      wifiDisabled = parseStatusOk(wifiTags);
+    } catch (err) {
+      if (err instanceof CameraUnreachableError) {
+        wifiDisabled = true;
+      } else {
+        throw err;
+      }
+    }
+    return {
+      ok: wifiDisabled,
+      auto_power_off_armed: true,
+      recording_stopped: true,
+      wifi_disabled: wifiDisabled,
+      message: wifiDisabled
+        ? 'Wi-Fi disabled and auto power-off armed (~10 min idle shutdown).'
+        : 'Armed auto power-off and stopped recording, but camera rejected Wi-Fi off (cmd=8201=0).',
+    };
   }
 
   async readSettingsWithInfo(address: string, info: CameraInfoDto, modelOverride?: string) {

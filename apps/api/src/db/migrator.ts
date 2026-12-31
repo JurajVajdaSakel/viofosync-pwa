@@ -207,6 +207,8 @@ CREATE TABLE IF NOT EXISTS journey_summaries (
     max_speed_mps     REAL NOT NULL,
     avg_speed_mps     REAL NOT NULL,
     anomaly_count     INTEGER NOT NULL DEFAULT 0,
+    brake_count       INTEGER NOT NULL DEFAULT 0,
+    accel_count       INTEGER NOT NULL DEFAULT 0,
     clip_count        INTEGER NOT NULL DEFAULT 0,
     preview_clip_id   INTEGER,
     capture_keys_json TEXT NOT NULL
@@ -306,6 +308,21 @@ function columnExists(sqlite: BetterSqlite3.Database, table: string, column: str
   return rows.some((r) => r.name === column);
 }
 
+function ensureAdditiveColumns(
+  sqlite: BetterSqlite3.Database,
+  table: string,
+  additions: ReadonlyArray<[string, string]>,
+): number {
+  let added = 0;
+  for (const [col, def] of additions) {
+    if (!columnExists(sqlite, table, col)) {
+      sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+      added += 1;
+    }
+  }
+  return added;
+}
+
 /**
  * Creates a one-shot atomic backup `${dbPath}.v2.bak` when upgrading an
  * existing v2 database (has `clip_index`, lacks `cameras`), then runs
@@ -327,22 +344,17 @@ export function runMigrations(sqlite: BetterSqlite3.Database, dbPath: string): {
   sqlite.pragma('journal_mode = WAL');
   sqlite.pragma('synchronous = NORMAL');
   sqlite.pragma('busy_timeout = 30000');
-
   sqlite.exec(V2_AND_V3_DDL);
 
-  // Ensure additive columns exist on pre-existing v2 tables
-  const clipAdditions: Array<[string, string]> = [
+  ensureAdditiveColumns(sqlite, 'clip_index', [
     ['camera_id', 'INTEGER'],
     ['event_kind', 'TEXT'],
     ['day_key', 'TEXT'],
-  ];
-  for (const [col, def] of clipAdditions) {
-    if (!columnExists(sqlite, 'clip_index', col)) {
-      sqlite.exec(`ALTER TABLE clip_index ADD COLUMN ${col} ${def}`);
-    }
-  }
-
-  const dqAdditions: Array<[string, string]> = [
+    ['gps_examined', 'INTEGER NOT NULL DEFAULT 0'],
+    ['locked', 'INTEGER NOT NULL DEFAULT 0'],
+    ['duration_s', 'REAL'],
+  ]);
+  ensureAdditiveColumns(sqlite, 'download_queue', [
     ['manual', 'INTEGER NOT NULL DEFAULT 0'],
     ['requested_at', 'INTEGER'],
     ['skip_reason', 'TEXT'],
@@ -352,36 +364,22 @@ export function runMigrations(sqlite: BetterSqlite3.Database, dbPath: string): {
     ['triage_last_attempt_at', 'INTEGER'],
     ['remote_complete', 'INTEGER'],
     ['camera_id', 'INTEGER'],
-  ];
-  for (const [col, def] of dqAdditions) {
-    if (!columnExists(sqlite, 'download_queue', col)) {
-      sqlite.exec(`ALTER TABLE download_queue ADD COLUMN ${col} ${def}`);
-    }
-  }
-
-  const clipIndexAdditions: Array<[string, string]> = [
-    ['gps_examined', 'INTEGER NOT NULL DEFAULT 0'],
-    ['locked', 'INTEGER NOT NULL DEFAULT 0'],
-    ['duration_s', 'REAL'],
-  ];
-  for (const [col, def] of clipIndexAdditions) {
-    if (!columnExists(sqlite, 'clip_index', col)) {
-      sqlite.exec(`ALTER TABLE clip_index ADD COLUMN ${col} ${def}`);
-    }
-  }
-
-  const exportJobAdditions: Array<[string, string]> = [
+  ]);
+  ensureAdditiveColumns(sqlite, 'export_jobs', [
     ['preset', 'TEXT'],
     ['title', 'TEXT'],
     ['project_id', 'INTEGER'],
     ['encoder', 'TEXT'],
     ['spec_json', 'TEXT'],
     ['output_bytes', 'INTEGER'],
-  ];
-  for (const [col, def] of exportJobAdditions) {
-    if (!columnExists(sqlite, 'export_jobs', col)) {
-      sqlite.exec(`ALTER TABLE export_jobs ADD COLUMN ${col} ${def}`);
-    }
+  ]);
+  const addedJourneyKindCols = ensureAdditiveColumns(sqlite, 'journey_summaries', [
+    ['brake_count', 'INTEGER NOT NULL DEFAULT 0'],
+    ['accel_count', 'INTEGER NOT NULL DEFAULT 0'],
+  ]);
+  if (addedJourneyKindCols > 0) {
+    // Rebuild summaries lazily with accurate per-kind anomaly counts on next listJourneys()
+    sqlite.exec('DELETE FROM journey_summaries');
   }
 
   // Create indexes after ensuring additive columns exist on upgraded v2 DBs

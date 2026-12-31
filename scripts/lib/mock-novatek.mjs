@@ -8,7 +8,8 @@ const DEFAULT_STATUS_MAP = {
   2003: 1, // loop recording
   2005: 0, // HDR off
   2007: 1, // motion detection
-  3007: 0, // parking mode off
+  3007: 0, // auto power off disabled
+  8201: 2, // Wi-Fi band: 5 GHz
   8202: 0, // video source: front camera
   9001: 1, // GPS on
   9007: 0, // bitrate standard

@@ -144,4 +144,46 @@ describe('db migrations & scale safety', () => {
     expect(remaining).toBe(total - 100);
     dbService.onModuleDestroy();
   });
+
+  it('adds brake_count and accel_count to existing journey_summaries and clears stale rows for rebuild', () => {
+    const configDir = makeTmpDir('viofosync-cfg-');
+    const dbPath = path.join(configDir, 'viofosync.db');
+    const oldDb = new BetterSqlite3(dbPath);
+    oldDb.exec(`
+      CREATE TABLE journey_summaries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        day_key TEXT NOT NULL,
+        camera_id INTEGER,
+        journey_idx INTEGER NOT NULL,
+        start_ts INTEGER NOT NULL,
+        end_ts INTEGER NOT NULL,
+        start_lat REAL NOT NULL,
+        start_lon REAL NOT NULL,
+        end_lat REAL NOT NULL,
+        end_lon REAL NOT NULL,
+        start_label TEXT,
+        end_label TEXT,
+        start_place_kind TEXT,
+        end_place_kind TEXT,
+        distance_m INTEGER NOT NULL,
+        duration_s INTEGER NOT NULL,
+        max_speed_mps REAL NOT NULL,
+        avg_speed_mps REAL NOT NULL,
+        anomaly_count INTEGER NOT NULL DEFAULT 0,
+        clip_count INTEGER NOT NULL DEFAULT 0,
+        preview_clip_id INTEGER,
+        capture_keys_json TEXT NOT NULL
+      );
+      INSERT INTO journey_summaries (
+        day_key, journey_idx, start_ts, end_ts, start_lat, start_lon, end_lat, end_lon,
+        distance_m, duration_s, max_speed_mps, avg_speed_mps, anomaly_count, clip_count, capture_keys_json
+      ) VALUES ('2026-12-30', 0, 100, 200, 43.7, -79.4, 43.71, -79.39, 1200, 100, 20, 12, 1, 2, '[]');
+    `);
+    runMigrations(oldDb, dbPath);
+    const cols = (oldDb.prepare('PRAGMA table_info(journey_summaries)').all() as Array<{ name: string }>).map((c) => c.name);
+    expect(cols).toContain('brake_count');
+    expect(cols).toContain('accel_count');
+    expect((oldDb.prepare('SELECT COUNT(*) AS n FROM journey_summaries').get() as { n: number }).n).toBe(0);
+    oldDb.close();
+  });
 });

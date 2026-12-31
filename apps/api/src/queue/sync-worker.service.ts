@@ -298,6 +298,8 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
       });
       if (deleted) {
         this.db.sqlite.prepare("UPDATE download_queue SET state = 'gone' WHERE id = ?").run(item.id);
+        const deletedBytes = item.remote_size && item.remote_size > 0 ? item.remote_size : 0;
+        if (deletedBytes > 0) this.hub.adjustSdUsage(address, -deletedBytes);
       }
     } catch (delErr) {
       this.logs.warn(
@@ -446,8 +448,9 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     target: SyncTarget,
     snap: SettingsSnapshot,
     now: number,
+    existingRecordState?: number | null,
   ): Promise<void> {
-    const recordState = await this.novatek.readRecordState(address);
+    const recordState = existingRecordState !== undefined ? existingRecordState : await this.novatek.readRecordState(address);
     const triageOn = source === 'primary' ? target.primary_gps_triage : target.alternative_gps_triage;
     const scope = source === 'primary' ? target.primary_scope : target.alternative_scope;
     const retryCutoff = now - 60;
@@ -575,11 +578,78 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     return candidates;
   }
 
+  private async maybeDisarmAutoPowerOff(address: string, autoPowerOff: number | null): Promise<void> {
+    if (autoPowerOff === null || autoPowerOff === 0) return;
+    try {
+      if (await this.novatek.disarmAutoPowerOff(address)) {
+        this.logs.info('sync_worker', 'Disarmed camera auto power-off (cmd=3007=0)');
+      }
+    } catch {
+      // Non-fatal: continue sync cycle
+    }
+  }
+
+  private hasRemainingEligibleWork(
+    target: SyncTarget,
+    scope: SyncScope,
+    recordState: number | null,
+    newestTs: number,
+    maxAttempts: number,
+  ): boolean {
+    const camClause = this.targetCameraClause(target);
+    const rows = this.db.sqlite
+      .prepare(
+        `SELECT id, filename, source_dir, remote_size, recorded_at, camera, event_type, requested_at, triage_attempts, camera_id, state, attempts
+         FROM download_queue
+         WHERE state IN ('downloading', 'pending', 'failed')${camClause.sql}`,
+      )
+      .all(...camClause.params) as Array<PendingQueueRow & { state: string; attempts: number }>;
+    return rows.some((row) => {
+      if (row.state === 'downloading') return true;
+      if (row.state === 'failed') return row.attempts < maxAttempts;
+      return !this.shouldSkipPendingItem(row, isRoSource(row.source_dir), scope, recordState, newestTs);
+    });
+  }
+
+  private async maybePowerOffAfterSync(
+    address: string,
+    source: 'primary' | 'alternative',
+    newestTs: number,
+    recordState: number | null,
+    target: SyncTarget,
+    snap: SettingsSnapshot,
+    prefix: string,
+  ): Promise<boolean> {
+    if (!snap.AUTO_POWER_OFF_AFTER_SYNC || source !== 'primary' || this.stopped || this.isDiskCritical(snap)) {
+      return false;
+    }
+    if (this.hasRemainingEligibleWork(target, target.primary_scope, recordState, newestTs, snap.MAX_DOWNLOAD_ATTEMPTS)) {
+      return false;
+    }
+    try {
+      const res = await this.novatek.powerOffCamera(address);
+      if (res.wifi_disabled) {
+        this.logs.info('sync_worker', `${prefix}All eligible clips synced; ${res.message}`);
+        return true;
+      }
+      this.logs.warn('sync_worker', `${prefix}Post-sync camera power-off incomplete: ${res.message}`);
+      return false;
+    } catch (err) {
+      this.logs.warn(
+        'sync_worker',
+        `${prefix}Post-sync camera power-off failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    }
+  }
+
   private async syncOneVehicle(
     target: SyncTarget,
     snap: SettingsSnapshot,
     multiVehicle: boolean,
-  ): Promise<{ reachable: true; address: string; source: 'primary' | 'alternative' } | { reachable: false }> {
+  ): Promise<
+    { reachable: true; address: string; source: 'primary' | 'alternative'; poweredOff: boolean } | { reachable: false }
+  > {
     const rawCandidates = this.coordinator.orderCandidates(target.address_primary, target.address_fallback);
     if (rawCandidates.length === 0) return { reachable: false };
     const candidates = await this.prioritizeReachableCandidate(rawCandidates, snap.TIMEOUT * 1000);
@@ -594,6 +664,11 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
         }),
       );
       const source: 'primary' | 'alternative' = address === target.address_primary ? 'primary' : 'alternative';
+      const sdUsedBytes = recordings.reduce(
+        (sum, r) => sum + (Number.isFinite(r.sizeBytes) && r.sizeBytes > 0 ? r.sizeBytes : 0),
+        0,
+      );
+      this.hub.recordSdUsage(address, sdUsedBytes, recordings.length);
       this.hub.updateStatus({
         dashcam_online: true,
         dashcam_address: address,
@@ -603,18 +678,46 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
       });
       const now = Math.floor(Date.now() / 1000);
       const newestTs = this.enqueueRemoteRecordings(recordings, now, target.id);
-      await this.processPendingItems(address, source, newestTs, target, snap, now);
+      const { recordState, autoPowerOff } = await this.novatek.readSyncStatusFlags(address);
+      await this.maybeDisarmAutoPowerOff(address, autoPowerOff);
+      await this.processPendingItems(address, source, newestTs, target, snap, now, recordState);
       const info = await this.maybeRefreshTelemetry(address, target, snap);
       await this.maybeAutoSyncClock(address, snap);
       if (snap.SYNC_SSD_ENABLED && info?.ssd_free_space_bytes !== null && info?.ssd_free_space_bytes !== undefined) {
         await this.maybeSyncSsd(address, source, target, snap, now);
       }
-      return { reachable: true, address, source };
+      const poweredOff = await this.maybePowerOffAfterSync(address, source, newestTs, recordState, target, snap, prefix);
+      return { reachable: true, address, source, poweredOff };
     } catch (err) {
       if (err instanceof CameraUnreachableError) {
         return { reachable: false };
       }
       throw err;
+    }
+  }
+
+  private finalizeCycleResult(
+    reachableCount: number,
+    poweredOffCount: number,
+    unreachableCount: number,
+    lastReachable: { address: string; source: 'primary' | 'alternative' } | null,
+  ): void {
+    if (reachableCount > 0 && lastReachable) {
+      this.hub.setSyncError(null);
+      this.storage.sweepRetention({ protectIds: this.storage.exportProtectIds() });
+      this.archive.scan();
+      const allPoweredOff = poweredOffCount === reachableCount;
+      this.hub.updateStatus({
+        dashcam_online: !allPoweredOff,
+        dashcam_address: lastReachable.address,
+        source: lastReachable.source,
+        last_cycle_at: Math.floor(Date.now() / 1000),
+        active_file: null,
+        state: 'idle',
+        phase: allPoweredOff ? 'Camera Wi-Fi disabled (auto power-off armed)' : null,
+      });
+    } else if (unreachableCount > 0) {
+      this.hub.updateStatus({ dashcam_online: false, state: 'offline', phase: 'Dashcam unreachable' });
     }
   }
 
@@ -632,6 +735,7 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     this.running = true;
     const multiVehicle = targets.length > 1;
     let reachableCount = 0;
+    let poweredOffCount = 0;
     let unreachableCount = 0;
     let lastReachable: { address: string; source: 'primary' | 'alternative' } | null = null;
     try {
@@ -640,28 +744,13 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
         const res = await this.syncOneVehicle(target, snap, multiVehicle);
         if (res.reachable) {
           reachableCount += 1;
+          if (res.poweredOff) poweredOffCount += 1;
           lastReachable = { address: res.address, source: res.source };
         } else {
           unreachableCount += 1;
         }
       }
-
-      if (reachableCount > 0 && lastReachable) {
-        this.hub.setSyncError(null);
-        this.storage.sweepRetention({ protectIds: this.storage.exportProtectIds() });
-        this.archive.scan();
-        this.hub.updateStatus({
-          dashcam_online: true,
-          dashcam_address: lastReachable.address,
-          source: lastReachable.source,
-          last_cycle_at: Math.floor(Date.now() / 1000),
-          active_file: null,
-          state: 'idle',
-          phase: null,
-        });
-      } else if (unreachableCount > 0) {
-        this.hub.updateStatus({ dashcam_online: false, state: 'offline', phase: 'Dashcam unreachable' });
-      }
+      this.finalizeCycleResult(reachableCount, poweredOffCount, unreachableCount, lastReachable);
     } catch (err) {
       this.handleCycleError(err);
     } finally {

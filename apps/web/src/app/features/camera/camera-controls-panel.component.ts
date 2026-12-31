@@ -4,6 +4,7 @@ import { firstValueFrom } from 'rxjs';
 import type {
   CameraHdrScheduleDto,
   CameraInfoDto,
+  CameraPowerOffResultDto,
   CameraWatermarksDto,
   ClockSyncResultDto,
 } from '@viofosync/shared';
@@ -47,6 +48,15 @@ import { CameraCustomCardComponent } from './camera-custom-card.component';
               tooltip="Set camera date and time from the server clock (cmd=3005/3006)"
               (clicked)="syncClock()"
             />
+            <vs-button
+              label="Turn Off Camera"
+              icon="power"
+              size="sm"
+              severity="danger"
+              [loading]="busyPowerOff()"
+              tooltip="Arm auto power-off (cmd=3007=1), stop recording (cmd=2001=0), and turn off Wi-Fi (cmd=8201=0) for ~10 min idle shutdown"
+              (clicked)="powerOffCamera()"
+            />
           </div>
           @if (notice(); as msg) {
             <span class="text-xs text-[var(--vs-muted)]">{{ msg }}</span>
@@ -74,6 +84,7 @@ export class CameraControlsPanelComponent {
   readonly busyRec = signal(false);
   readonly busySnap = signal(false);
   readonly busyClock = signal(false);
+  readonly busyPowerOff = signal(false);
   readonly notice = signal<string | null>(null);
 
   readonly recMeta = computed(() =>
@@ -122,6 +133,23 @@ export class CameraControlsPanelComponent {
       this.notice.set(apiErrorMsg(err, 'Clock sync failed'));
     } finally {
       this.busyClock.set(false);
+    }
+  }
+
+  async powerOffCamera(): Promise<void> {
+    if (!window.confirm('Turn off the dashcam? This will arm auto power-off (~10 min idle), stop recording, and disable Wi-Fi.')) {
+      return;
+    }
+    this.busyPowerOff.set(true);
+    this.notice.set(null);
+    try {
+      const res = await firstValueFrom(this.http.post<CameraPowerOffResultDto>('/api/camera/power-off', {}));
+      this.notice.set(res.message);
+      if (!res.wifi_disabled) this.changed.emit();
+    } catch (err: unknown) {
+      this.notice.set(apiErrorMsg(err, 'Camera power-off failed'));
+    } finally {
+      this.busyPowerOff.set(false);
     }
   }
 }

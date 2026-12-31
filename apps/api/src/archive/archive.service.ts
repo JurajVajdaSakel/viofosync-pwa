@@ -631,7 +631,7 @@ export class ArchiveService implements OnModuleInit {
       const parsed = parseViofoFilename(r.basename);
       points.push(...parseGpxFile(`${r.path}.gpx`, r.timestamp ?? parsed?.timestamp ?? null));
     }
-    const anomalyTs = captures.flatMap((c) => c.anomalies.map((a) => a.ts));
+    const anomalyTs = captures.flatMap((c) => c.anomalies.map((a) => ({ ts: a.ts, kind: a.kind })));
     const { journeys, stops } = buildDayJourneysAndStops(
       points,
       day,
@@ -690,6 +690,8 @@ export class ArchiveService implements OnModuleInit {
       max_speed_mps: j.max_speed_mps,
       avg_speed_mps: j.avg_speed_mps,
       anomaly_count: j.anomaly_count,
+      brake_count: j.brake_count ?? 0,
+      accel_count: j.accel_count ?? 0,
       clip_count: matched.length,
       preview_clip_id: previewClipId,
       capture_keys_json: JSON.stringify(j.capture_keys),
@@ -725,13 +727,13 @@ export class ArchiveService implements OnModuleInit {
         start_lat, start_lon, end_lat, end_lon,
         start_label, end_label, start_place_kind, end_place_kind,
         distance_m, duration_s, max_speed_mps, avg_speed_mps,
-        anomaly_count, clip_count, preview_clip_id, capture_keys_json
+        anomaly_count, brake_count, accel_count, clip_count, preview_clip_id, capture_keys_json
       ) VALUES (
         @day_key, @camera_id, @journey_idx, @start_ts, @end_ts,
         @start_lat, @start_lon, @end_lat, @end_lon,
         @start_label, @end_label, @start_place_kind, @end_place_kind,
         @distance_m, @duration_s, @max_speed_mps, @avg_speed_mps,
-        @anomaly_count, @clip_count, @preview_clip_id, @capture_keys_json
+        @anomaly_count, @brake_count, @accel_count, @clip_count, @preview_clip_id, @capture_keys_json
       )`,
     );
     const tx = this.db.sqlite.transaction(() => {
@@ -792,6 +794,8 @@ export class ArchiveService implements OnModuleInit {
       max_speed_mps: number;
       avg_speed_mps: number;
       anomaly_count: number;
+      brake_count: number;
+      accel_count: number;
       clip_count: number;
       preview_clip_id: number | null;
       capture_keys_json: string;
@@ -815,6 +819,8 @@ export class ArchiveService implements OnModuleInit {
       max_speed_mps: r.max_speed_mps,
       avg_speed_mps: r.avg_speed_mps,
       anomaly_count: r.anomaly_count,
+      brake_count: r.brake_count,
+      accel_count: r.accel_count,
       clip_count: r.clip_count,
       preview_clip_id: r.preview_clip_id,
       capture_keys: JSON.parse(r.capture_keys_json) as number[],

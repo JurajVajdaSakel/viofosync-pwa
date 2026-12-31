@@ -397,4 +397,164 @@ describe('SyncWorker GPS triage, DELETE_AFTER_DOWNLOAD & .import-staging recover
     await expect(ctrl.scan({ path: '/etc' })).rejects.toThrow(/outside allowed directories/);
     await expect(ctrl.scan({ path: path.join(recDir, '..', 'escape') })).rejects.toThrow(/outside allowed directories/);
   });
+
+  it('disarms cmd=3007 on sync start and powers off camera after primary sync completes with zero remaining work', async () => {
+    const clipBytes = Buffer.alloc(128, 0x42);
+    const files: Record<string, Buffer> = { '/DCIM/Movie/2026_0315_120000_0001R.MP4': clipBytes };
+    const cmdsSent: string[] = [];
+    let autoPowerOffFlag = 1;
+    let recordFlag = 1;
+    let wifiBand = 2;
+    let fail3007Arm = false;
+    let fail2001Stop = false;
+    let truncateFile = false;
+
+    const server = http.createServer((req, res) => {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const cmd = u.searchParams.get('cmd');
+      const par = u.searchParams.get('par');
+      if (cmd) {
+        cmdsSent.push(par !== null ? `${cmd}=${par}` : cmd);
+        if (cmd === '3014') {
+          res.writeHead(200, { 'content-type': 'text/xml' });
+          res.end(
+            `<Function><Cmd>2001</Cmd><Status>${recordFlag}</Status><Cmd>3007</Cmd><Status>${autoPowerOffFlag}</Status><Cmd>8201</Cmd><Status>${wifiBand}</Status></Function>`,
+          );
+          return;
+        }
+        if (cmd === '3007') {
+          if (par === '1' && fail3007Arm) {
+            res.writeHead(200, { 'content-type': 'text/xml' });
+            res.end('<Function><Cmd>3007</Cmd><Status>-1</Status></Function>');
+            return;
+          }
+          autoPowerOffFlag = Number(par ?? 0);
+        } else if (cmd === '2001') {
+          if (par === '0' && fail2001Stop) {
+            res.writeHead(200, { 'content-type': 'text/xml' });
+            res.end('<Function><Cmd>2001</Cmd><Status>-1</Status></Function>');
+            return;
+          }
+          recordFlag = Number(par ?? 0);
+        } else if (cmd === '8201') {
+          wifiBand = Number(par ?? 0);
+        }
+        res.writeHead(200, { 'content-type': 'text/xml' });
+        res.end(`<Function><Cmd>${cmd}</Cmd><Status>0</Status></Function>`);
+        return;
+      }
+      if (u.pathname === '/DCIM/Movie') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(`<a href="/DCIM/Movie/2026_0315_120000_0001R.MP4"><b>2026_0315_120000_0001R.MP4</b></a><td align=right>128 B`);
+        return;
+      }
+      if (u.pathname === '/DCIM/Movie/Parking' || u.pathname === '/DCIM/Movie/RO') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const data = files[u.pathname];
+      if (!data) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if (req.method === 'HEAD') {
+        res.writeHead(200, { 'content-length': String(truncateFile ? 256 : data.length) });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'content-length': String(data.length) });
+      res.end(data);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    servers.push(server);
+    const port = (server.address() as AddressInfo).port;
+    const addr = `127.0.0.1:${port}`;
+
+    const cfgDir = makeTmpDir('viofosync-po-cfg-');
+    const recDir = makeTmpDir('viofosync-po-rec-');
+    fs.writeFileSync(
+      path.join(cfgDir, 'config.json'),
+      JSON.stringify({
+        ADDRESS: addr,
+        ENABLE_SCHEDULED_SYNC: false,
+        AUTO_POWER_OFF_AFTER_SYNC: false,
+        GPS_EXTRACT: false,
+      }),
+    );
+    process.env.CONFIG_DIR = cfgDir;
+    process.env.RECORDINGS = recDir;
+    process.env.VIOFOSYNC_DISABLE_WORKERS = '1';
+
+    const settings = new SettingsService();
+    const db = new DbService();
+    const auth = new AuthService(settings);
+    const hub = new HubService(auth);
+    const logs = new LogsService(db, hub);
+    const coord = new CameraConnectionCoordinator();
+    const novatek = new NovatekService(coord);
+    const storage = new StorageService(settings, db);
+    const derive = new DeriveService(settings, db);
+    const geocode = new GeocodeService(db, settings, logs);
+    const archive = new ArchiveService(db, settings, hub, derive, geocode, { getDefaultId: () => 1 } as never);
+    const queue = new QueueService(db, settings, hub);
+    const worker = new SyncWorkerService(
+      settings, db, queue, archive, storage, novatek, coord, hub, logs,
+      { notifyEvent: async () => ({ webhook_sent: false, push_sent: 0 }) } as never,
+    );
+
+    // 1. Disarms leftover 3007=1 even when AUTO_POWER_OFF_AFTER_SYNC is false
+    await worker.runCycle();
+    expect(cmdsSent).toContain('3007=0');
+    expect(cmdsSent).not.toContain('3007=1');
+    expect(cmdsSent).not.toContain('8201=0');
+    expect(autoPowerOffFlag).toBe(0);
+    expect(hub.lastState.dashcam_online).toBe(true);
+
+    // 2. When AUTO_POWER_OFF_AFTER_SYNC is true and retryable failed clip remains, skips power-off
+    cmdsSent.length = 0;
+    recordFlag = 0;
+    truncateFile = true;
+    fs.rmSync(path.join(recDir, '2026-03-15', '2026_0315_120000_0001R.MP4'), { force: true });
+    db.sqlite.prepare("DELETE FROM download_queue").run();
+    settings.update({ AUTO_POWER_OFF_AFTER_SYNC: true });
+    await worker.runCycle();
+    expect(cmdsSent).not.toContain('3007=1');
+    expect(cmdsSent).not.toContain('8201=0');
+    const failedRow = db.sqlite.prepare("SELECT state FROM download_queue WHERE filename = '2026_0315_120000_0001R.MP4'").get() as { state: string };
+    expect(failedRow.state).toBe('failed');
+
+    // 3. When all eligible clips finish downloading, runs 3007=1 -> 2001=0 -> 8201=0 and marks offline
+    cmdsSent.length = 0;
+    truncateFile = false;
+    fs.rmSync(path.join(recDir, '2026-03-15', '2026_0315_120000_0001R.MP4'), { force: true });
+    db.sqlite.prepare("DELETE FROM download_queue").run();
+    recordFlag = 0;
+    autoPowerOffFlag = 0;
+    wifiBand = 2;
+    await worker.runCycle();
+    expect(fs.existsSync(path.join(recDir, '2026-03-15', '2026_0315_120000_0001R.MP4'))).toBe(true);
+    const seq = cmdsSent.filter((c) => c === '3007=1' || c === '2001=0' || c === '8201=0');
+    expect(seq).toEqual(['3007=1', '2001=0', '8201=0']);
+    expect(hub.lastState.dashcam_online).toBe(false);
+    expect(hub.lastState.phase).toContain('auto power-off armed');
+
+    // 4. powerOffCamera aborts safely on 3007=1 failure and rolls back 3007=0 on 2001=0 failure
+    cmdsSent.length = 0;
+    fail3007Arm = true;
+    const armFail = await novatek.powerOffCamera(addr);
+    expect(armFail.ok).toBe(false);
+    expect(cmdsSent).toEqual(['3007=1']);
+
+    cmdsSent.length = 0;
+    fail3007Arm = false;
+    fail2001Stop = true;
+    const stopFail = await novatek.powerOffCamera(addr);
+    expect(stopFail.ok).toBe(false);
+    expect(cmdsSent).toEqual(['3007=1', '2001=0', '3007=0']);
+    expect(autoPowerOffFlag).toBe(0);
+
+    db.onModuleDestroy();
+  });
 });

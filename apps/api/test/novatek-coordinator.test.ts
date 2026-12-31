@@ -18,6 +18,10 @@ import {
   toCameraWindowsPath,
 } from '../src/novatek/novatek-parsers.js';
 import { CameraValidationError, DestructiveCommandError, NovatekService } from '../src/novatek/novatek.service.js';
+import { NovatekController } from '../src/novatek/novatek.controller.js';
+import { HubService } from '../src/hub/hub.service.js';
+import type { AuthService } from '../src/auth/auth.service.js';
+import type { SettingsService } from '../src/config/settings.service.js';
 
 describe('CameraConnectionCoordinator & Novatek safety', () => {
   it('enforces max 3 concurrent HTTP connections and mutex=1 for control commands', async () => {
@@ -395,5 +399,41 @@ describe('CameraConnectionCoordinator & Novatek safety', () => {
     } finally {
       await new Promise<void>((r) => srv.close(() => r()));
     }
+  });
+
+  it('tracks cached SD media usage in HubService and enriches /api/camera/info capacity fields', async () => {
+    const hub = new HubService({ passwordRequired: false, validateSession: () => true } as unknown as AuthService);
+    hub.recordSdUsage('http://192.168.1.254/', 55_000_000_000, 120);
+    expect(hub.getSdUsage('192.168.1.254')).toMatchObject({ usedBytes: 55_000_000_000, fileCount: 120 });
+
+    hub.adjustSdUsage('192.168.1.254', -5_000_000_000);
+    expect(hub.getSdUsage('192.168.1.254')?.usedBytes).toBe(50_000_000_000);
+
+    hub.adjustSdUsage('192.168.1.254', -99_000_000_000);
+    expect(hub.getSdUsage('192.168.1.254')?.usedBytes).toBe(0);
+
+    hub.recordSdUsage('192.168.1.254', 50_000_000_000, 100);
+    const fakeSettings = {
+      get: () => ({ ADDRESS: '192.168.1.254', ADDRESS_FALLBACK: '', LOCATIONS: [] }),
+    } as unknown as SettingsService;
+    const fakeNovatek = {
+      readInfo: async () => ({
+        firmware: 'VIOFO_A329S_V1.2',
+        firmware_parts: { version: 'V1.2', date: null, extra: [] },
+        free_space_bytes: 69_000_000_000,
+        card_status: 1,
+        card_status_label: 'inserted',
+        sensors: null,
+        camera_tag: 'F+R+T',
+        model: 'A329S',
+      }),
+    } as unknown as NovatekService;
+    const controller = new NovatekController(fakeSettings, hub, new CameraConnectionCoordinator(), fakeNovatek);
+    const info = await controller.getInfo();
+    expect(info.sd_used_bytes).toBe(50_000_000_000);
+    expect(info.sd_total_bytes).toBe(119_000_000_000);
+    expect(info.sd_nominal_bytes).toBe(128_000_000_000);
+    expect(typeof info.sd_used_sampled_at).toBe('number');
+    hub.onModuleDestroy();
   });
 });

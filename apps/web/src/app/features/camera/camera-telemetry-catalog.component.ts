@@ -2,11 +2,11 @@ import { ChangeDetectionStrategy, Component, computed, input, output } from '@an
 import { FormsModule } from '@angular/forms';
 import type { CameraCatalogDto, CameraGpsDto, CameraInfoDto } from '@viofosync/shared';
 import { formatBytes } from '../../core/format';
-import { VsTagComponent, VsTooltipDirective } from '../../shared/ui';
+import { VsProgressComponent, VsTagComponent, VsTooltipDirective } from '../../shared/ui';
 
 @Component({
   selector: 'vs-camera-info-cards',
-  imports: [VsTagComponent],
+  imports: [VsProgressComponent, VsTagComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (info(); as ci) {
@@ -20,9 +20,25 @@ import { VsTagComponent, VsTooltipDirective } from '../../shared/ui';
           <div class="text-xs text-[var(--vs-muted)]">Detected Lenses</div>
           <div class="text-lg font-semibold mt-0.5">{{ ci.camera_tag ?? '—' }}</div>
         </div>
-        <div class="vs-card p-3">
-          <div class="text-xs text-[var(--vs-muted)]">SD Free Space</div>
-          <div class="text-lg font-semibold mt-0.5">{{ formatBytes(ci.free_space_bytes) }}</div>
+        <div
+          class="vs-card p-3"
+          vsTooltip="Free space comes live from cmd=3017; used space sums listed SD recordings from the most recent sync scan. Estimated total = used + free (Novatek has no native total-capacity command)."
+        >
+          <div class="flex items-center justify-between gap-1">
+            <span class="text-xs text-[var(--vs-muted)]">SD Storage</span>
+            @if (nominalCardLabel(); as nom) {
+              <span class="text-[10px] font-medium text-[var(--vs-muted)]">{{ nom }}</span>
+            }
+          </div>
+          <div class="text-lg font-semibold mt-0.5 tabular-nums">{{ formatBytes(ci.free_space_bytes) }} free</div>
+          @if (sdUsedPct(); as pct) {
+            <vs-progress [value]="pct" class="mt-1.5" />
+            <div class="text-[11px] text-[var(--vs-muted)] mt-1 tabular-nums">
+              {{ formatBytes(ci.sd_used_bytes) }} used · ~{{ formatBytes(ci.sd_total_bytes) }} total
+            </div>
+          } @else {
+            <div class="text-[11px] text-[var(--vs-muted)] mt-1">Used / total updates after sync scan</div>
+          }
         </div>
         <div class="vs-card p-3">
           <div class="text-xs text-[var(--vs-muted)]">SD Card Status</div>
@@ -82,6 +98,20 @@ export class CameraInfoCardsComponent {
     this.info()?.card_status === 1 ? 'success' : 'danger',
   );
   readonly ssdFreeSpace = computed(() => this.info()?.ssd_free_space_bytes ?? null);
+  readonly sdUsedPct = computed<number | null>(() => {
+    const ci = this.info();
+    if (!ci?.sd_total_bytes || ci.sd_total_bytes <= 0 || ci.sd_used_bytes === null || ci.sd_used_bytes === undefined) {
+      return null;
+    }
+    return Math.min(100, Math.max(0, Math.round((ci.sd_used_bytes / ci.sd_total_bytes) * 100)));
+  });
+  readonly nominalCardLabel = computed<string | null>(() => {
+    const bytes = this.info()?.sd_nominal_bytes;
+    if (!bytes || bytes <= 0) return null;
+    return bytes >= 1_000_000_000_000
+      ? `${Math.round(bytes / 1_000_000_000_000)} TB card`
+      : `${Math.round(bytes / 1_000_000_000)} GB card`;
+  });
   readonly voltageText = computed(() => {
     const v = this.info()?.voltage_v;
     return v !== null && v !== undefined ? `${v.toFixed(2)} V` : null;
@@ -139,6 +169,11 @@ export class CameraInfoCardsComponent {
             </div>
           }
         </div>
+      } @else if (loading() && !gps()) {
+        <div class="flex items-center gap-2 text-xs text-[var(--vs-muted)]">
+          <progress class="vs-spinner" aria-label="Loading GPS satellites"></progress>
+          <span>Querying live GPS satellites…</span>
+        </div>
       } @else {
         <p class="text-xs text-[var(--vs-muted)]">Connect a compatible camera to inspect live satellite telemetry.</p>
       }
@@ -147,6 +182,7 @@ export class CameraInfoCardsComponent {
 })
 export class CameraGpsPanelComponent {
   readonly gps = input<CameraGpsDto | null>(null);
+  readonly loading = input(false);
   readonly Math = Math;
   readonly gpsTagSeverity = computed<'success' | 'warn'>(() => (this.gps()?.fix ? 'success' : 'warn'));
   readonly gpsTagLabel = computed(() => {

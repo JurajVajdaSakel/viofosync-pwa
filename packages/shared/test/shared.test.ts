@@ -7,7 +7,16 @@ import {
   PAIR_TOLERANCE_S,
   SaveEditorProjectSchema,
   SettingsSchema,
+  anomalyDisplayMeta,
+  buildContinuousRouteGeoJson,
+  buildSpeedRouteGeoJson,
   clampTrimBounds,
+  estimateNominalSdCapacityBytes,
+  formatAnomalyTooltip,
+  journeyAnomalyBadges,
+  summarizeCaptureAnomalies,
+  type ArchiveJourneyDto,
+  type ClipAnomalyDto,
   commandSupportStatus,
   computeDriftCorrection,
   createDefaultProjectAst,
@@ -187,6 +196,8 @@ describe('settings schema & migrations', () => {
   it('rejects secret mutation via PUT and skips MASKED_SECRET sentinel', () => {
     expect(() => validatePartialSettings({ WEB_PASSWORD: 'secret' })).toThrow();
     expect(validatePartialSettings({ MQTT_PASSWORD: MASKED_SECRET, THEME: 'light' })).toEqual({ THEME: 'light' });
+    expect(SettingsSchema.parse({}).AUTO_POWER_OFF_AFTER_SYNC).toBe(false);
+    expect(validatePartialSettings({ AUTO_POWER_OFF_AFTER_SYNC: true })).toEqual({ AUTO_POWER_OFF_AFTER_SYNC: true });
     expect(() => validateNewPassword('short')).toThrow();
     expect(() => validateNewPassword('valid-password-123')).not.toThrow();
   });
@@ -273,5 +284,126 @@ describe('editor AST operations & Zod validation', () => {
         project: ast,
       }),
     ).toThrow();
+  });
+});
+
+describe('route GeoJSON builders', () => {
+  const makeJourney = (
+    index: number,
+    points: ArchiveJourneyDto['points'],
+    avgSpeedMps = 15,
+  ): ArchiveJourneyDto => {
+    const first = points[0];
+    const last = points[points.length - 1];
+    return {
+      index,
+      day: '2026-12-31',
+      start_ts: first.ts,
+      end_ts: last.ts,
+      start_lat: first.lat,
+      start_lon: first.lon,
+      end_lat: last.lat,
+      end_lon: last.lon,
+      start_label: null,
+      end_label: null,
+      start_place_kind: null,
+      end_place_kind: null,
+      distance_m: 1000,
+      duration_s: 60,
+      max_speed_mps: 30,
+      avg_speed_mps: avgSpeedMps,
+      capture_keys: [],
+      anomaly_count: 0,
+      points,
+    };
+  };
+
+  it('builds one continuous LineString per journey and deduplicates stationary points', () => {
+    const j1 = makeJourney(0, [
+      { ts: 1, lat: 43.7, lon: -79.4, speed_mps: 10, bearing: 90 },
+      { ts: 2, lat: 43.7, lon: -79.4, speed_mps: 10, bearing: 90 },
+      { ts: 3, lat: 43.701, lon: -79.399, speed_mps: 12, bearing: 90 },
+    ], 11);
+    const stationaryOnly = makeJourney(1, [
+      { ts: 1, lat: 43.7, lon: -79.4, speed_mps: 0, bearing: 0 },
+      { ts: 2, lat: 43.7, lon: -79.4, speed_mps: 0, bearing: 0 },
+    ], 0);
+
+    const fc = buildContinuousRouteGeoJson([j1, stationaryOnly]);
+    expect(fc.features).toHaveLength(1);
+    expect(fc.features[0].properties).toEqual({ journey_index: 0, avg_speed_mps: 11 });
+    expect(fc.features[0].geometry.coordinates).toEqual([
+      [-79.4, 43.7],
+      [-79.399, 43.701],
+    ]);
+  });
+
+  it('coalesces consecutive speed buckets including >=28 m/s and shares junction vertices', () => {
+    const j = makeJourney(2, [
+      { ts: 0, lat: 43.7, lon: -79.4, speed_mps: 28, bearing: 90 },
+      { ts: 1, lat: 43.7, lon: -79.399, speed_mps: 29, bearing: 90 },
+      { ts: 2, lat: 43.7, lon: -79.399, speed_mps: 31, bearing: 90 },
+      { ts: 3, lat: 43.7, lon: -79.398, speed_mps: 33, bearing: 90 },
+      { ts: 4, lat: 43.7, lon: -79.397, speed_mps: 8.2, bearing: 90 },
+      { ts: 5, lat: 43.7, lon: -79.396, speed_mps: 7.6, bearing: 90 },
+    ]);
+
+    const fc = buildSpeedRouteGeoJson([j]);
+    expect(fc.features).toHaveLength(2);
+
+    expect(fc.features[0].properties).toEqual({ journey_index: 2, speed_mps: 28, ts: 1 });
+    expect(fc.features[0].geometry.coordinates).toEqual([
+      [-79.4, 43.7],
+      [-79.399, 43.7],
+      [-79.398, 43.7],
+    ]);
+
+    expect(fc.features[1].properties).toEqual({ journey_index: 2, speed_mps: 8, ts: 4 });
+    expect(fc.features[1].geometry.coordinates).toEqual([
+      [-79.398, 43.7],
+      [-79.397, 43.7],
+      [-79.396, 43.7],
+    ]);
+  });
+});
+
+describe('SD nominal capacity & anomaly display helpers', () => {
+  it('estimates standard nominal SD card sizes from used + free bytes', () => {
+    expect(estimateNominalSdCapacityBytes(0)).toBeNull();
+    expect(estimateNominalSdCapacityBytes(59.4e9)).toBe(64e9);
+    expect(estimateNominalSdCapacityBytes(119e9)).toBe(128e9);
+    expect(estimateNominalSdCapacityBytes(238e9)).toBe(256e9);
+    expect(estimateNominalSdCapacityBytes(476e9)).toBe(512e9);
+    expect(estimateNominalSdCapacityBytes(931e9)).toBe(1000e9);
+    expect(estimateNominalSdCapacityBytes(20e9)).toBeNull();
+  });
+
+  it('formats anomaly labels, journey badges, and capture anomaly chips consistently', () => {
+    expect(anomalyDisplayMeta('hard_brake')).toEqual({ label: 'Hard Brake', severity: 'danger', pinClass: 'bg-red-500' });
+    expect(anomalyDisplayMeta('hard_accel')).toEqual({ label: 'Hard Accel', severity: 'warn', pinClass: 'bg-amber-400' });
+    expect(formatAnomalyTooltip({ kind: 'hard_accel', peak_g: 0.52 })).toBe('Hard Accel 0.52g');
+    expect(formatAnomalyTooltip({ kind: 'hard_brake', peak_g: -0.61 })).toBe('Hard Brake -0.61g');
+
+    expect(journeyAnomalyBadges({ anomaly_count: 0, brake_count: 0, accel_count: 0 })).toEqual([]);
+    expect(journeyAnomalyBadges({ anomaly_count: 1, brake_count: 0, accel_count: 1 })).toEqual([
+      { label: '1 hard accel', severity: 'warn', tooltip: '1 hard-acceleration event detected' },
+    ]);
+    expect(journeyAnomalyBadges({ anomaly_count: 3, brake_count: 1, accel_count: 2 }, true).map((b) => b.label)).toEqual([
+      '1 brake',
+      '2 accel',
+    ]);
+    expect(journeyAnomalyBadges({ anomaly_count: 2 })).toEqual([
+      { label: '2 events', severity: 'warn', tooltip: 'Detected GPS driving anomalies' },
+    ]);
+
+    const anoms: ClipAnomalyDto[] = [
+      { id: 1, clip_id: 1, queue_id: null, ts: 10, kind: 'hard_accel', peak_g: 0.52, speed_mps: 20, lat: 43.7, lon: -79.4 },
+      { id: 2, clip_id: 1, queue_id: null, ts: 20, kind: 'hard_brake', peak_g: -0.58, speed_mps: 12, lat: 43.7, lon: -79.4 },
+      { id: 3, clip_id: 1, queue_id: null, ts: 30, kind: 'hard_accel', peak_g: 0.44, speed_mps: 18, lat: 43.7, lon: -79.4 },
+    ];
+    expect(summarizeCaptureAnomalies(anoms)).toEqual([
+      { label: 'Hard Brake', severity: 'danger', tooltip: 'Hard Brake -0.58g' },
+      { label: '2 Hard Accel', severity: 'warn', tooltip: 'Hard Accel 0.52g, Hard Accel 0.44g' },
+    ]);
   });
 });

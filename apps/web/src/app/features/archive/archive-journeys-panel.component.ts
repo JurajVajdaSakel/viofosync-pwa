@@ -1,6 +1,6 @@
 import { HttpClient } from '@angular/common/http';
 import { ChangeDetectionStrategy, Component, effect, inject, input, output } from '@angular/core';
-import type { ArchiveJourneyDto } from '@viofosync/shared';
+import { journeyAnomalyBadges, type ArchiveJourneyDto } from '@viofosync/shared';
 import { formatClockHm } from '../../core/format';
 import { VsButtonComponent, VsTooltipDirective } from '../../shared/ui';
 import { resolveMissingJourneyLabels } from './journey-labels';
@@ -46,8 +46,11 @@ import { resolveMissingJourneyLabels } from './journey-labels';
             <span>{{ formatClockHm(j.start_ts) }} &ndash; {{ formatClockHm(j.end_ts) }}</span>
             <span>{{ (j.distance_m / 1000).toFixed(1) }} km</span>
             <span>{{ Math.round(j.max_speed_mps * 3.6) }} km/h max</span>
-            @if (j.anomaly_count > 0) {
-              <span class="text-[var(--vs-danger)]">{{ j.anomaly_count }} hard brake</span>
+            @for (b of anomalyBadges(j); track b.label) {
+              <span
+                [class]="b.severity === 'danger' ? 'text-[var(--vs-danger)]' : 'text-[var(--vs-warn)]'"
+                [vsTooltip]="b.tooltip"
+              >{{ b.label }}</span>
             }
           </div>
         </div>
@@ -66,6 +69,7 @@ export class ArchiveJourneysPanelComponent {
   readonly labelsUpdated = output<ArchiveJourneyDto[]>();
   readonly Math = Math;
   readonly formatClockHm = formatClockHm;
+  readonly anomalyBadges = journeyAnomalyBadges;
 
   constructor() {
     effect(() => {

@@ -211,6 +211,10 @@ type SettingsTabId = 'connections' | 'locations' | 'storage' | 'preferences' | '
                 <vs-toggle [(checked)]="form.AUTO_SYNC_CAMERA_CLOCK" ariaLabel="Auto-sync camera clock" />
                 <span>Auto-sync camera clock (no GPS fix)</span>
               </label>
+              <label class="flex items-center gap-2" vsTooltip="Opt-in (Primary link only): after all eligible clips finish downloading, arms auto power-off (cmd=3007=1), stops recording (cmd=2001=0), and turns off Wi-Fi (cmd=8201=0) so the camera shuts down after ~10 min. Automatically disarms cmd=3007=0 on future syncs.">
+                <vs-toggle [(checked)]="form.AUTO_POWER_OFF_AFTER_SYNC" ariaLabel="Power off camera after sync finishes" />
+                <span>Power off camera after sync finishes</span>
+              </label>
               <label class="flex items-center gap-2" vsTooltip="Caution: permanently deletes verified clips from the camera SD card after download">
                 <vs-toggle [(checked)]="form.DELETE_AFTER_DOWNLOAD" ariaLabel="Delete after download" />
                 <span>Delete from camera after download</span>

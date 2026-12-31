@@ -11,12 +11,13 @@ import {
   signal,
 } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
-import type {
-  ArchiveCaptureGroupDto,
-  ArchiveJourneyDto,
-  ClipAnomalyDto,
-  TimelineSegment,
-  WaveformPeaksDto,
+import {
+  formatAnomalyTooltip,
+  type ArchiveCaptureGroupDto,
+  type ArchiveJourneyDto,
+  type ClipAnomalyDto,
+  type TimelineSegment,
+  type WaveformPeaksDto,
 } from '@viofosync/shared';
 import { VsTooltipDirective } from '../../shared/ui';
 import { isZoomWheel } from './editor-shortcuts';
@@ -152,7 +153,7 @@ type TimelineDrag =
           </div>
 
           <!-- GPS Speed Curve & Anomaly Pins -->
-          <div class="relative h-9 rounded bg-[var(--vs-surface)] overflow-hidden cursor-pointer" vsTooltip="GPS speed curve & braking anomaly pins (click to jump)" (click)="seekByPointer($event)">
+          <div class="relative h-9 rounded bg-[var(--vs-surface)] overflow-hidden cursor-pointer" vsTooltip="GPS speed curve & driving anomaly pins (red: brake/impact, amber: accel/turn)" (click)="seekByPointer($event)">
             @if (speedPointsSvg()) {
               <svg viewBox="0 0 1000 40" preserveAspectRatio="none" class="w-full h-full pointer-events-none">
                 <polyline [attr.points]="speedPointsSvg()" fill="none" stroke="#22c55e" stroke-width="2" />
@@ -164,7 +165,7 @@ type TimelineDrag =
                 class="absolute top-1 bottom-1 w-1.5 -ml-0.5 rounded-full cursor-pointer"
                 [class]="pinColor(a)"
                 [style.left.%]="pct(a.ts)"
-                [vsTooltip]="a.kind + ' ' + a.peak_g + 'g'"
+                [vsTooltip]="formatAnomaly(a)"
                 (click)="$event.stopPropagation(); seekRequested.emit(a.ts)"
               ></button>
             }
@@ -267,6 +268,10 @@ export class EditorTimelineComponent implements OnDestroy {
 
   pinColor(a: ClipAnomalyDto): string {
     return anomalyPinColor(a);
+  }
+
+  formatAnomaly(a: ClipAnomalyDto): string {
+    return formatAnomalyTooltip(a);
   }
 
   adjustZoom(delta: number): void {

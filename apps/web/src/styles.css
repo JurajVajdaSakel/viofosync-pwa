@@ -102,3 +102,95 @@ body {
   line-height: 1.3;
   box-shadow: 0 10px 25px rgba(0, 0, 0, 0.35);
 }
+
+/* Native indeterminate loading spinner (<progress class="vs-spinner">) */
+progress.vs-spinner:indeterminate::-webkit-progress-bar,
+progress.vs-spinner:indeterminate::-webkit-progress-value,
+progress.vs-spinner:indeterminate::-moz-progress-bar,
+progress.vs-spinner:indeterminate::slider-fill {
+  display: none;
+  background: none;
+}
+
+progress.vs-spinner:indeterminate {
+  --spinner-size: 16px;
+  --spinner-thickness: 2px;
+  --spinner-color: var(--vs-accent);
+  --spinner-track: var(--vs-border);
+  --spinner-duration: 0.9s;
+  width: var(--spinner-size);
+  height: var(--spinner-size);
+  border-radius: 50%;
+  appearance: none;
+  flex-shrink: 0;
+  background: conic-gradient(from 90deg, var(--spinner-color) 140deg, transparent 0) var(--spinner-track);
+  animation: vs-spin var(--spinner-duration) linear infinite;
+}
+
+@supports (background-clip: border-area) {
+  progress.vs-spinner:indeterminate {
+    background-clip: border-area;
+    border: var(--spinner-thickness) solid transparent;
+    background-origin: border-box;
+  }
+}
+
+@supports not (background-clip: border-area) {
+  progress.vs-spinner:indeterminate {
+    --clip-boundary: calc(100% - var(--spinner-thickness));
+    mask-image: radial-gradient(farthest-side, transparent var(--clip-boundary), black var(--clip-boundary));
+    border: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.vs-spinner:indeterminate {
+    --spinner-duration: 6s;
+  }
+}
+
+@media (forced-colors: active) {
+  progress.vs-spinner:indeterminate {
+    forced-color-adjust: none;
+    --spinner-color: CanvasText;
+    --spinner-track: Canvas;
+  }
+}
+
+@keyframes vs-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+/* Skeleton placeholder blocks */
+.vs-skeleton-block {
+  --skeleton-tone: color-mix(in oklab, var(--vs-fg) 10%, var(--vs-surface-alt));
+  --skeleton-highlight: color-mix(in oklab, var(--vs-fg) 18%, var(--vs-surface-alt));
+  background-color: var(--skeleton-tone);
+  border-radius: 0.375rem;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .vs-skeleton-block {
+    background-image: linear-gradient(110deg, transparent 25%, var(--skeleton-highlight) 50%, transparent 75%);
+    background-size: 220% 100%;
+    animation: vs-skeleton-shimmer 1.6s linear infinite;
+  }
+}
+
+@media (forced-colors: active) {
+  .vs-skeleton-block {
+    forced-color-adjust: none;
+    background: GrayText;
+  }
+}
+
+@keyframes vs-skeleton-shimmer {
+  from {
+    background-position: 180% 0;
+  }
+  to {
+    background-position: -60% 0;
+  }
+}

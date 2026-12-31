@@ -2,7 +2,12 @@ import { HttpClient } from '@angular/common/http';
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, model, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
-import type { ClipAnomalyDto, WaveformPeaksDto } from '@viofosync/shared';
+import {
+  anomalyDisplayMeta,
+  formatAnomalyTooltip,
+  type ClipAnomalyDto,
+  type WaveformPeaksDto,
+} from '@viofosync/shared';
 import { VsButtonComponent, VsTooltipDirective } from '../../shared/ui';
 
 const RATE_OPTIONS = [
@@ -29,13 +34,31 @@ const RATE_OPTIONS = [
         }
         @for (a of anomalies(); track a.id) {
           <div
-            class="absolute top-0 bottom-0 w-1 bg-red-500"
+            class="absolute top-0 bottom-0 w-1"
+            [class]="anomalyPinClass(a)"
             [style.left.%]="anomalyPct(a)"
-            [vsTooltip]="a.kind + ' ' + a.peak_g + 'g'"
+            [vsTooltip]="formatAnomaly(a)"
           ></div>
         }
         <div class="absolute top-0 bottom-0 w-0.5 bg-white shadow" [style.left.%]="progressPct()"></div>
       </div>
+
+      @if (anomalies().length > 0) {
+        <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+          @for (a of anomalies(); track a.id) {
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium border cursor-pointer"
+              [class]="anomalyChipClass(a)"
+              [vsTooltip]="'Jump to ' + formatAnomaly(a)"
+              (click)="seekToAnomaly(a)"
+            >
+              <span class="h-1.5 w-1.5 rounded-full" [class]="anomalyPinClass(a)"></span>
+              <span>{{ formatAnomaly(a) }}</span>
+            </button>
+          }
+        </div>
+      }
 
       <div class="flex flex-wrap items-center gap-2 text-xs">
         <vs-button
@@ -131,6 +154,24 @@ export class CollageTransportComponent {
 
   anomalyPct(a: ClipAnomalyDto): number {
     return Math.min(100, Math.max(0, ((a.ts - this.captureKeyTs()) / Math.max(1, this.duration())) * 100));
+  }
+
+  anomalyPinClass(a: ClipAnomalyDto): string {
+    return anomalyDisplayMeta(a.kind).pinClass;
+  }
+
+  anomalyChipClass(a: ClipAnomalyDto): string {
+    return anomalyDisplayMeta(a.kind).severity === 'danger'
+      ? 'border-[var(--vs-danger)]/50 bg-[var(--vs-danger)]/15 text-[var(--vs-danger)]'
+      : 'border-[var(--vs-warn)]/50 bg-[var(--vs-warn)]/15 text-[var(--vs-warn)]';
+  }
+
+  formatAnomaly(a: ClipAnomalyDto): string {
+    return formatAnomalyTooltip(a);
+  }
+
+  seekToAnomaly(a: ClipAnomalyDto): void {
+    this.seek.emit(Math.min(this.duration(), Math.max(0, a.ts - this.captureKeyTs())));
   }
 
   seekByBar(ev: MouseEvent): void {

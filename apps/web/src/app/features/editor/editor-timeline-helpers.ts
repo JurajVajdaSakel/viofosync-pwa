@@ -1,11 +1,12 @@
-import type {
-  ArchiveCaptureGroupDto,
-  ArchiveClipSlotDto,
-  ArchiveJourneyDto,
-  CameraChannel,
-  ClipAnomalyDto,
-  PipPosition,
-  TimelineSegment,
+import {
+  anomalyDisplayMeta,
+  type ArchiveCaptureGroupDto,
+  type ArchiveClipSlotDto,
+  type ArchiveJourneyDto,
+  type CameraChannel,
+  type ClipAnomalyDto,
+  type PipPosition,
+  type TimelineSegment,
 } from '@viofosync/shared';
 import { collageCellClass } from '../player/collage-snapshot';
 
@@ -146,7 +147,7 @@ export function isTimestampMuted(segments: readonly TimelineSegment[], ts: numbe
 }
 
 export function anomalyPinColor(a: ClipAnomalyDto): string {
-  return a.kind === 'hard_brake' || a.kind === 'impact_e' ? 'bg-red-500' : 'bg-amber-400';
+  return anomalyDisplayMeta(a.kind).pinClass;
 }
 
 export function collectOverlappingWaveTargets(

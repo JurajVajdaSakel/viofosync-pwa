@@ -14,6 +14,7 @@ import { Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
   getExportPresetSpec,
+  journeyAnomalyBadges,
   type DashboardDto,
   type DashboardIncidentItemDto,
   type ExportJobDto,
@@ -232,8 +233,8 @@ import { DashboardKpiStripComponent } from './dashboard-kpi-strip.component';
                         <span>{{ formatDurationShort(j.duration_s) }}</span>
                         <span>{{ formatSpeed(j.max_speed_mps, d.distance_units) }}</span>
                         <span>{{ j.clip_count }} {{ j.clip_count === 1 ? 'clip' : 'clips' }}</span>
-                        @if (j.anomaly_count > 0) {
-                          <vs-tag severity="danger" [value]="j.anomaly_count + ' brake'" />
+                        @for (b of journeyAnomalyBadges(j, true); track b.label) {
+                          <vs-tag [severity]="b.severity" [value]="b.label" [tooltip]="b.tooltip" />
                         }
                       </div>
                     </div>
@@ -480,6 +481,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
 
   readonly formatBytes = formatBytes;
   readonly formatClockHm = formatClockHm;
+  readonly journeyAnomalyBadges = journeyAnomalyBadges;
   readonly formatTime = formatTime;
   readonly formatDistance = formatDistance;
   readonly formatSpeed = formatSpeed;

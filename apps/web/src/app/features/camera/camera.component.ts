@@ -86,12 +86,47 @@ function syncGeofenceMapLayer(map: MapLibreMap, zones: CameraGeofenceDto['zones'
         />
       </div>
 
+      <div role="status" aria-live="polite" class="empty:hidden">
+        @if (loading()) {
+          <div class="vs-card px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-[var(--vs-muted)]">
+            <progress class="vs-spinner" aria-label="Loading camera data"></progress>
+            <span>
+              {{
+                info()
+                  ? 'Refreshing live dashcam status, telemetry, and settings…'
+                  : 'Connecting to dashcam and fetching status, SD storage, GPS, and settings…'
+              }}
+            </span>
+          </div>
+        }
+      </div>
+
       @if (error()) {
         <vs-message severity="warn">{{ error() }}</vs-message>
       }
 
       <vs-vehicle-profiles (activeChanged)="loadAll()" />
       <vs-camera-viewfinder />
+
+      @if (loading() && !info()) {
+        <section class="flex flex-col gap-4" aria-busy="true" aria-hidden="true" inert>
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            @for (_ of [1, 2, 3, 4]; track _) {
+              <div class="vs-card p-3 flex flex-col gap-2">
+                <div class="vs-skeleton-block h-3 w-20"></div>
+                <div class="vs-skeleton-block h-6 w-28"></div>
+                <div class="vs-skeleton-block h-2.5 w-24"></div>
+              </div>
+            }
+          </div>
+          <div class="vs-card p-3 flex flex-wrap gap-2">
+            @for (_ of [1, 2, 3, 4]; track _) {
+              <div class="vs-skeleton-block h-8 w-32 rounded-lg"></div>
+            }
+          </div>
+        </section>
+      }
+
       <vs-camera-info-cards [info]="info()" />
       <vs-camera-controls-panel
         [info]="info()"
@@ -103,7 +138,7 @@ function syncGeofenceMapLayer(map: MapLibreMap, zones: CameraGeofenceDto['zones'
 
       <div class="grid lg:grid-cols-12 gap-4">
         <div class="lg:col-span-5">
-          <vs-camera-gps-panel [gps]="gps()" />
+          <vs-camera-gps-panel [gps]="gps()" [loading]="loading()" />
         </div>
 
         <div class="lg:col-span-7 vs-card p-4 flex flex-col gap-3">
@@ -145,12 +180,30 @@ function syncGeofenceMapLayer(map: MapLibreMap, zones: CameraGeofenceDto['zones'
                 </div>
               }
             </div>
+          } @else if (loading() && !geofence()) {
+            <div class="flex items-center gap-2 text-xs text-[var(--vs-muted)]">
+              <progress class="vs-spinner" aria-label="Loading geofence zones"></progress>
+              <span>Querying camera geofence zones…</span>
+            </div>
           } @else {
             <p class="text-xs text-[var(--vs-muted)]">Geofence zones unavailable until camera responds.</p>
           }
         </div>
       </div>
 
+      @if (loading() && !catalog()) {
+        <section class="vs-card p-4 flex flex-col gap-3" aria-busy="true" aria-hidden="true" inert>
+          <div class="vs-skeleton-block h-4 w-56"></div>
+          <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-3">
+            @for (_ of [1, 2, 3, 4, 5, 6]; track _) {
+              <div class="vs-surface-alt rounded-lg p-3 flex flex-col gap-2">
+                <div class="vs-skeleton-block h-3 w-32"></div>
+                <div class="vs-skeleton-block h-8 w-full rounded-lg"></div>
+              </div>
+            }
+          </div>
+        </section>
+      }
       <vs-camera-settings-catalog [catalog]="catalog()" (settingChanged)="updateSetting($event.key, $event.value)" />
     </div>
   `,

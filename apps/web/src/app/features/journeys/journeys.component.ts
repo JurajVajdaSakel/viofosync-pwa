@@ -3,10 +3,11 @@ import { ChangeDetectionStrategy, Component, OnInit, ViewChild, computed, inject
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
-import type {
-  ArchiveCaptureGroupDto,
-  ArchiveDayDetailDto,
-  JourneyListItemDto,
+import {
+  journeyAnomalyBadges,
+  type ArchiveCaptureGroupDto,
+  type ArchiveDayDetailDto,
+  type JourneyListItemDto,
 } from '@viofosync/shared';
 import { formatClockHm } from '../../core/format';
 import { VehiclesStore } from '../../core/vehicles.store';
@@ -72,7 +73,7 @@ import { CollagePlayerComponent } from '../player/collage-player.component';
           <button
             type="button"
             (click)="onlyIncidents.update((v) => !v)"
-            vsTooltip="Show only journeys containing braking anomalies"
+            vsTooltip="Show only journeys containing driving anomalies (hard brake, hard accel, impact)"
             class="shrink-0 rounded-lg px-2.5 py-1.5 text-[11px] font-medium border cursor-pointer"
             [class]="onlyIncidents() ? 'border-[var(--vs-danger)] bg-[var(--vs-danger)]/20 text-[var(--vs-danger)]' : 'border-[var(--vs-border)] text-[var(--vs-muted)] hover:text-[var(--vs-fg)]'"
           >
@@ -116,8 +117,8 @@ import { CollagePlayerComponent } from '../player/collage-player.component';
                     <span>{{ formatMinutes(j.duration_s) }}</span>
                     <span>{{ Math.round(j.max_speed_mps * 3.6) }} km/h</span>
                     <span>{{ j.clip_count }} {{ j.clip_count === 1 ? 'clip' : 'clips' }}</span>
-                    @if (j.anomaly_count > 0) {
-                      <vs-tag severity="danger" [value]="j.anomaly_count + ' brake'" tooltip="Hard-braking anomalies detected" />
+                    @for (b of journeyAnomalyBadges(j, true); track b.label) {
+                      <vs-tag [severity]="b.severity" [value]="b.label" [tooltip]="b.tooltip" />
                     }
                   </div>
                 </div>
@@ -222,6 +223,7 @@ export class JourneysComponent implements OnInit {
   readonly Math = Math;
   readonly String = String;
   readonly formatClockHm = formatClockHm;
+  readonly journeyAnomalyBadges = journeyAnomalyBadges;
 
   readonly filteredJourneys = computed(() => {
     const q = this.searchQuery().trim().toLowerCase();

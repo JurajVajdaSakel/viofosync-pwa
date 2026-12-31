@@ -1,6 +1,6 @@
 import { ScrollingModule } from '@angular/cdk/scrolling';
 import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
-import type { ArchiveCaptureGroupDto } from '@viofosync/shared';
+import { summarizeCaptureAnomalies, type ArchiveCaptureGroupDto } from '@viofosync/shared';
 import { VsButtonComponent, VsIconComponent, VsTagComponent, VsTooltipDirective } from '../../shared/ui';
 
 export type ArchiveBatchAction = 'lock' | 'unlock' | 'delete' | 'proxy' | 'editor' | 'clear';
@@ -60,8 +60,8 @@ export type ArchiveBatchAction = 'lock' | 'unlock' | 'delete' | 'proxy' | 'edito
                 @if (isLocked(cap)) {
                   <vs-icon name="lock" [size]="12" class="text-[var(--vs-warn)]" vsTooltip="Locked against auto-eviction" />
                 }
-                @if (cap.anomalies.length > 0) {
-                  <vs-tag severity="danger" value="Hard Brake" tooltip="Detected hard-braking GPS anomaly" />
+                @for (b of captureAnomalyBadges(cap); track b.label) {
+                  <vs-tag [severity]="b.severity" [value]="b.label" [tooltip]="b.tooltip" />
                 }
               </div>
               <div class="text-[11px] text-[var(--vs-muted)] mt-0.5">{{ Math.round(cap.duration_s) }}s</div>
@@ -81,6 +81,7 @@ export class ArchiveCaptureListComponent {
   readonly toggleSelect = output<number>();
   readonly batchAction = output<ArchiveBatchAction>();
   readonly Math = Math;
+  readonly captureAnomalyBadges = (cap: ArchiveCaptureGroupDto) => summarizeCaptureAnomalies(cap.anomalies);
 
   trackByCap = (_i: number, c: ArchiveCaptureGroupDto) => c.key_ts;
 

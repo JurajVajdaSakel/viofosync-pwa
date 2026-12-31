@@ -11,7 +11,12 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { GEOFENCE_RADIUS_MAX_M, GEOFENCE_RADIUS_MIN_M } from '@viofosync/shared';
+import {
+  GEOFENCE_RADIUS_MAX_M,
+  GEOFENCE_RADIUS_MIN_M,
+  estimateNominalSdCapacityBytes,
+  type CameraInfoDto,
+} from '@viofosync/shared';
 import { CsrfGuard, SessionGuard } from '../auth/auth.guards.js';
 import {
   CameraConnectionCoordinator,
@@ -74,14 +79,39 @@ export class NovatekController {
     }
   }
 
+  private enrichSdCapacity(addr: string, info: CameraInfoDto): CameraInfoDto {
+    const usage = this.hub.getSdUsage(addr);
+    if (!usage) return info;
+    if (info.free_space_bytes !== null && info.free_space_bytes >= 0) {
+      const total = usage.usedBytes + info.free_space_bytes;
+      return {
+        ...info,
+        sd_used_bytes: usage.usedBytes,
+        sd_total_bytes: total,
+        sd_nominal_bytes: estimateNominalSdCapacityBytes(total),
+        sd_used_sampled_at: usage.sampledAt,
+      };
+    }
+    return {
+      ...info,
+      sd_used_bytes: usage.usedBytes,
+      sd_total_bytes: null,
+      sd_nominal_bytes: null,
+      sd_used_sampled_at: usage.sampledAt,
+    };
+  }
+
   @Get('overview')
   getOverview() {
-    return this.run((addr) => this.novatek.readOverview(addr, this.refs()));
+    return this.run(async (addr) => {
+      const ov = await this.novatek.readOverview(addr, this.refs());
+      return { ...ov, info: this.enrichSdCapacity(addr, ov.info) };
+    });
   }
 
   @Get('info')
   getInfo() {
-    return this.run((addr) => this.novatek.readInfo(addr));
+    return this.run(async (addr) => this.enrichSdCapacity(addr, await this.novatek.readInfo(addr)));
   }
 
   @Get('settings')
@@ -150,6 +180,20 @@ export class NovatekController {
   @UseGuards(CsrfGuard)
   syncClock() {
     return this.run((addr) => this.novatek.syncClock(addr));
+  }
+
+  @Post('power-off')
+  @UseGuards(CsrfGuard)
+  async powerOff() {
+    const res = await this.run((addr) => this.novatek.powerOffCamera(addr));
+    if (res.wifi_disabled) {
+      this.hub.updateStatus({
+        dashcam_online: false,
+        state: 'idle',
+        phase: 'Camera Wi-Fi disabled (auto power-off armed)',
+      });
+    }
+    return res;
   }
 
   @Post('hdr-schedule')

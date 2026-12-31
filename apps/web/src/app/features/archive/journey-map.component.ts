@@ -9,13 +9,21 @@ import {
   inject,
   input,
   output,
+  signal,
 } from '@angular/core';
-import { buildSpeedRouteGeoJson } from '@viofosync/shared';
+import {
+  anomalyDisplayMeta,
+  buildContinuousRouteGeoJson,
+  buildSpeedRouteGeoJson,
+  formatAnomalyTooltip,
+} from '@viofosync/shared';
 import { LngLatBounds, Map as MapLibreMap, Marker, type GeoJSONSource } from 'maplibre-gl';
 import type { ArchiveAnomaly, ArchiveJourneyDto, ArchiveStopDto } from './map-types';
+import { MAX_GRADIENT_JOURNEYS, buildJourneyGradientRoute, speedColorExpression } from './route-gradient';
 import { formatClockHm } from '../../core/format';
 import { buildMapStyle } from '../../core/map-style';
 import { ThemeService } from '../../core/theme.service';
+import { VsIconComponent, VsTooltipDirective } from '../../shared/ui';
 
 const ENDPOINT_OFFSETS: ReadonlyArray<[number, number]> = [
   [0, 0],
@@ -74,45 +82,41 @@ function fitBoundsForJourneys(
   map.fitBounds(bounds, { padding: 40, maxZoom: 15, duration: 400 });
 }
 
-function ensureRouteLayers(map: MapLibreMap, fc: unknown): void {
-  const existing = map.getSource('routes') as GeoJSONSource | undefined;
+const CASING_SOURCE_ID = 'routes-casing-src';
+const CASING_LAYER_ID = 'routes-casing';
+const BASE_LAYER_ID = 'routes-base';
+const SPEED_SOURCE_ID = 'routes-speed-src';
+const SPEED_LAYER_ID = 'routes-speed';
+
+function ensureCasingLayer(map: MapLibreMap, continuousFc: unknown): void {
+  const existing = map.getSource(CASING_SOURCE_ID) as GeoJSONSource | undefined;
   if (existing) {
-    existing.setData(fc as never);
+    existing.setData(continuousFc as never);
     return;
   }
-  map.addSource('routes', { type: 'geojson', data: fc as never });
+  map.addSource(CASING_SOURCE_ID, { type: 'geojson', data: continuousFc as never });
   map.addLayer({
-    id: 'routes-casing',
+    id: CASING_LAYER_ID,
     type: 'line',
-    source: 'routes',
+    source: CASING_SOURCE_ID,
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-width': 8, 'line-color': '#0f172a', 'line-opacity': 0.9 },
-  });
-  map.addLayer({
-    id: 'routes-speed',
-    type: 'line',
-    source: 'routes',
-    layout: { 'line-cap': 'round', 'line-join': 'round' },
-    paint: {
-      'line-width': 4.5,
-      'line-color': [
-        'interpolate',
-        ['linear'],
-        ['get', 'speed_mps'],
-        0, '#38bdf8',
-        8, '#22c55e',
-        18, '#eab308',
-        28, '#ef4444',
-      ],
-    },
   });
 }
 
 @Component({
   selector: 'vs-journey-map',
+  imports: [VsIconComponent, VsTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="relative h-full w-full min-h-[200px]">
+    <div
+      #mapWrapper
+      [class]="
+        fallbackFullscreen()
+          ? 'fixed inset-0 z-50 h-dvh w-dvw bg-[var(--vs-bg)] p-2'
+          : 'relative h-full w-full min-h-[200px]'
+      "
+    >
       <div #mapContainer class="vs-gesture-surface h-full w-full min-h-[200px] rounded-lg overflow-hidden border border-[var(--vs-border)]"></div>
       @if (journeys().length > 0) {
         <div class="pointer-events-none absolute top-2 left-2 z-20 flex items-center gap-2 rounded-md bg-slate-950/80 px-2 py-1 text-[10px] font-medium text-white shadow backdrop-blur-sm border border-white/15">
@@ -122,6 +126,28 @@ function ensureRouteLayers(map: MapLibreMap, fc: unknown): void {
           <span class="inline-flex items-center gap-1"><span class="h-2.5 w-2.5 rounded-full bg-sky-400 border border-white"></span>Now</span>
         </div>
       }
+      <div class="absolute top-2 right-2 z-20 flex items-center gap-1">
+        @if (journeys().length > 0) {
+          <button
+            type="button"
+            class="h-7 w-7 rounded-md bg-slate-950/80 hover:bg-slate-900 text-white border border-white/15 shadow backdrop-blur-sm flex items-center justify-center cursor-pointer"
+            vsTooltip="Fit entire route in view"
+            aria-label="Fit route in view"
+            (click)="fitRoute()"
+          >
+            <vs-icon name="locate" [size]="14" />
+          </button>
+        }
+        <button
+          type="button"
+          class="h-7 w-7 rounded-md bg-slate-950/80 hover:bg-slate-900 text-white border border-white/15 shadow backdrop-blur-sm flex items-center justify-center cursor-pointer"
+          [vsTooltip]="expanded() ? 'Exit enlarged map (Esc)' : 'Enlarge map to fullscreen'"
+          [attr.aria-label]="expanded() ? 'Exit fullscreen map' : 'Enlarge map'"
+          (click)="toggleFullscreen()"
+        >
+          <vs-icon [name]="expanded() ? 'minimize' : 'maximize'" [size]="14" />
+        </button>
+      </div>
     </div>
   `,
 })
@@ -135,13 +161,40 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
   readonly currentTs = input<number | null>(null);
   readonly seekTimestamp = output<number>();
 
+  @ViewChild('mapWrapper') mapWrapper?: ElementRef<HTMLDivElement>;
   @ViewChild('mapContainer') mapContainer?: ElementRef<HTMLDivElement>;
+  readonly expanded = signal(false);
+  readonly fallbackFullscreen = signal(false);
   private map: MapLibreMap | null = null;
   private puck: Marker | null = null;
   private anomalyMarkers: Marker[] = [];
   private endpointMarkers: Marker[] = [];
+  private gradientLayerIds: string[] = [];
+  private gradientSourceIds: string[] = [];
+  private resizeTimer: ReturnType<typeof setTimeout> | null = null;
   private loaded = false;
   private lastStyleKey = '';
+
+  private readonly onFullscreenChange = (): void => {
+    const wrapper = this.mapWrapper?.nativeElement;
+    if (!wrapper) return;
+    const isNative = document.fullscreenElement === wrapper;
+    if (isNative) {
+      this.expanded.set(true);
+      this.fallbackFullscreen.set(false);
+    } else if (!this.fallbackFullscreen()) {
+      this.expanded.set(false);
+    }
+    this.scheduleResizeAndFit();
+  };
+
+  private readonly onKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.key === 'Escape' && this.fallbackFullscreen()) {
+      this.fallbackFullscreen.set(false);
+      this.expanded.set(false);
+      this.scheduleResizeAndFit();
+    }
+  };
 
   constructor() {
     effect(() => {
@@ -154,6 +207,8 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
       this.map.setStyle(buildMapStyle(dark, online));
       this.map.once('style.load', () => {
         this.loaded = true;
+        this.gradientLayerIds = [];
+        this.gradientSourceIds = [];
         this.puck?.remove();
         this.puck = null;
         this.renderRoutes(this.journeys(), this.selectedJourneyIndex());
@@ -178,6 +233,8 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
   }
 
   ngAfterViewInit(): void {
+    document.addEventListener('fullscreenchange', this.onFullscreenChange);
+    window.addEventListener('keydown', this.onKeyDown);
     if (!this.mapContainer?.nativeElement) return;
     try {
       const dark = this.theme.isDarkActive();
@@ -202,10 +259,81 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    document.removeEventListener('fullscreenchange', this.onFullscreenChange);
+    window.removeEventListener('keydown', this.onKeyDown);
+    if (this.resizeTimer !== null) {
+      clearTimeout(this.resizeTimer);
+      this.resizeTimer = null;
+    }
+    this.gradientLayerIds = [];
+    this.gradientSourceIds = [];
     this.clearMarkers();
     this.puck?.remove();
     this.map?.remove();
     this.map = null;
+  }
+
+  fitRoute(): void {
+    if (this.map) fitBoundsForJourneys(this.map, this.journeys(), this.selectedJourneyIndex());
+  }
+
+  async toggleFullscreen(): Promise<void> {
+    const wrapper = this.mapWrapper?.nativeElement;
+    if (!wrapper) return;
+    if (this.expanded()) {
+      if (document.fullscreenElement === wrapper && document.exitFullscreen) {
+        try {
+          await document.exitFullscreen();
+          return;
+        } catch {
+          // Fall through to clear state
+        }
+      }
+      this.fallbackFullscreen.set(false);
+      this.expanded.set(false);
+      this.scheduleResizeAndFit();
+      return;
+    }
+    if (wrapper.requestFullscreen) {
+      try {
+        await wrapper.requestFullscreen();
+        this.fallbackFullscreen.set(false);
+        this.expanded.set(true);
+        return;
+      } catch {
+        // Fallback to viewport-fixed modal on Safari/standalone PWA
+      }
+    }
+    this.fallbackFullscreen.set(true);
+    this.expanded.set(true);
+    this.scheduleResizeAndFit();
+  }
+
+  private scheduleResizeAndFit(): void {
+    const run = (): void => {
+      this.map?.resize();
+      if (this.map) fitBoundsForJourneys(this.map, this.journeys(), this.selectedJourneyIndex());
+    };
+    requestAnimationFrame(run);
+    if (this.resizeTimer !== null) clearTimeout(this.resizeTimer);
+    this.resizeTimer = setTimeout(() => {
+      this.resizeTimer = null;
+      run();
+    }, 120);
+  }
+
+  private clearDynamicAndFallbackLayers(map: MapLibreMap): void {
+    for (const id of this.gradientLayerIds) {
+      if (map.getLayer(id)) map.removeLayer(id);
+    }
+    for (const id of this.gradientSourceIds) {
+      if (map.getSource(id)) map.removeSource(id);
+    }
+    this.gradientLayerIds = [];
+    this.gradientSourceIds = [];
+    if (map.getLayer(SPEED_LAYER_ID)) map.removeLayer(SPEED_LAYER_ID);
+    if (map.getLayer(BASE_LAYER_ID)) map.removeLayer(BASE_LAYER_ID);
+    if (map.getSource(SPEED_SOURCE_ID)) map.removeSource(SPEED_SOURCE_ID);
   }
 
   private clearMarkers(): void {
@@ -249,10 +377,59 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
     }
   }
 
+  private addGradientRouteLayers(map: MapLibreMap, displayed: readonly ArchiveJourneyDto[]): void {
+    for (let pos = 0; pos < displayed.length; pos++) {
+      const grad = buildJourneyGradientRoute(displayed[pos]);
+      if (!grad) continue;
+      const srcId = `routes-grad-src-${pos}-${grad.journeyIndex}`;
+      const layerId = `routes-grad-${pos}-${grad.journeyIndex}`;
+      map.addSource(srcId, { type: 'geojson', lineMetrics: true, data: grad.feature as never });
+      map.addLayer({
+        id: layerId,
+        type: 'line',
+        source: srcId,
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-width': 4.5, 'line-gradient': grad.gradientExpression as never },
+      });
+      this.gradientSourceIds.push(srcId);
+      this.gradientLayerIds.push(layerId);
+    }
+  }
+
+  private addFallbackRouteLayers(map: MapLibreMap, displayed: readonly ArchiveJourneyDto[]): void {
+    map.addLayer({
+      id: BASE_LAYER_ID,
+      type: 'line',
+      source: CASING_SOURCE_ID,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-width': 4.5, 'line-color': speedColorExpression('avg_speed_mps') as never },
+    });
+    map.addSource(SPEED_SOURCE_ID, { type: 'geojson', data: buildSpeedRouteGeoJson(displayed) as never });
+    map.addLayer({
+      id: SPEED_LAYER_ID,
+      type: 'line',
+      source: SPEED_SOURCE_ID,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-width': 4.5, 'line-color': speedColorExpression('speed_mps') as never },
+    });
+  }
+
   private renderRoutes(journeys: readonly ArchiveJourneyDto[], selectedIdx: number | null): void {
     if (!this.map) return;
     const active = selectedIdx !== null ? journeys.filter((j) => j.index === selectedIdx) : journeys;
-    ensureRouteLayers(this.map, buildSpeedRouteGeoJson(active.length > 0 ? active : journeys));
+    const displayed = active.length > 0 ? active : journeys;
+
+    ensureCasingLayer(this.map, buildContinuousRouteGeoJson(displayed));
+    this.clearDynamicAndFallbackLayers(this.map);
+
+    if (displayed.length > 0) {
+      if (displayed.length <= MAX_GRADIENT_JOURNEYS) {
+        this.addGradientRouteLayers(this.map, displayed);
+      } else {
+        this.addFallbackRouteLayers(this.map, displayed);
+      }
+    }
+
     this.renderEndpoints(journeys, selectedIdx);
     fitBoundsForJourneys(this.map, journeys, selectedIdx);
   }
@@ -285,10 +462,11 @@ export class JourneyMapComponent implements AfterViewInit, OnDestroy {
     }
     for (const a of anomalies) {
       if (a.lat === null || a.lon === null) continue;
+      const meta = anomalyDisplayMeta(a.kind);
       const el = document.createElement('div');
-      el.className = 'h-3 w-3 rounded-full bg-red-500 border-2 border-white shadow cursor-pointer';
+      el.className = `h-3 w-3 rounded-full ${meta.pinClass} border-2 border-white shadow cursor-pointer`;
       el.style.zIndex = '5';
-      el.title = `${a.kind} (${a.peak_g}g)`;
+      el.title = formatAnomalyTooltip(a);
       el.addEventListener('click', (ev) => {
         ev.stopPropagation();
         this.seekTimestamp.emit(a.ts);

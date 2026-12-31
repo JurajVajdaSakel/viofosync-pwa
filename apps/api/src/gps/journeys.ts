@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { XMLParser } from 'fast-xml-parser';
-import type { ArchiveJourneyDto, ArchiveStopDto, JourneyTrackPointDto } from '@viofosync/shared';
+import type { AnomalyKind, ArchiveJourneyDto, ArchiveStopDto, JourneyTrackPointDto } from '@viofosync/shared';
 import { filterSpatialOutliers, haversineMeters, rebaseToFilenameClock, type GpsPoint } from './mp4-gps.js';
 
 const STOP_RADIUS_M = 50;
@@ -197,12 +197,15 @@ export function buildDayJourneysAndStops(
   allPoints: readonly GpsPoint[],
   day: string,
   captures: ReadonlyArray<number | { keyTs: number; endTs: number }>,
-  anomalyTimestamps: readonly number[],
+  anomalyTimestamps: ReadonlyArray<number | { ts: number; kind: AnomalyKind }>,
   resolvePlace: (lat: number, lon: number) => { label: string | null; kind: ArchiveStopDto['place_kind'] },
 ): { journeys: ArchiveJourneyDto[]; stops: ArchiveStopDto[] } {
   const sorted = [...allPoints].sort((a, b) => a.ts - b.ts);
   const sessions = splitOnTimeGaps(sorted);
   const captureSpans = captures.map((c) => (typeof c === 'number' ? { keyTs: c, endTs: c + 60 } : c));
+  const anomEntries = anomalyTimestamps.map((a) =>
+    typeof a === 'number' ? { ts: a, kind: null as AnomalyKind | null } : a,
+  );
   const journeys: ArchiveJourneyDto[] = [];
   const stops: ArchiveStopDto[] = [];
 
@@ -229,6 +232,7 @@ export function buildDayJourneysAndStops(
       const endPlace = resolvePlace(pts[pts.length - 1].lat, pts[pts.length - 1].lon);
       const sTs = pts[0].ts;
       const eTs = pts[pts.length - 1].ts;
+      const matchedAnoms = anomEntries.filter((a) => a.ts >= sTs - 60 && a.ts <= eTs + 60);
       journeys.push({
         index: journeys.length,
         day,
@@ -247,7 +251,9 @@ export function buildDayJourneysAndStops(
         max_speed_mps: Math.round(stats.maxSpeedMps * 100) / 100,
         avg_speed_mps: Math.round(stats.avgSpeedMps * 100) / 100,
         capture_keys: captureSpans.filter((c) => c.endTs >= sTs && c.keyTs <= eTs).map((c) => c.keyTs),
-        anomaly_count: anomalyTimestamps.filter((ts) => ts >= sTs - 60 && ts <= eTs + 60).length,
+        anomaly_count: matchedAnoms.length,
+        brake_count: matchedAnoms.filter((a) => a.kind === 'hard_brake').length,
+        accel_count: matchedAnoms.filter((a) => a.kind === 'hard_accel').length,
         points: toTrackPoints(pts),
       });
     }

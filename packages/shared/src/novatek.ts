@@ -20,6 +20,7 @@ export const CMD_MOVIE_GET_LIVEVIEW_FMT = 2019;
 export const CMD_MODECHANGE = 3001;
 export const CMD_SET_DATE = 3005;
 export const CMD_SET_TIME = 3006;
+export const CMD_AUTO_POWER_OFF = 3007;
 export const CMD_SYSTEM_INFO = 3012;
 export const CMD_QUERY_CUR_STATUS = 3014;
 export const CMD_FILE_LIST = 3015;
@@ -31,6 +32,7 @@ export const CMD_THUMB = 4001;
 export const CMD_SCREEN = 4002;
 export const CMD_DELETE_ONE_FILE = 4003;
 export const CMD_GET_GPS_INFO = 8058;
+export const CMD_WIFI_FREQUENCY = 8201;
 export const CMD_CHANGE_VIDEO_SOURCE = 8202;
 export const CMD_WATERMARK_PLATE_NUMBER = 8218;
 export const CMD_WATERMARK_CUSTOM = 8219;
@@ -70,6 +72,20 @@ export const MULTI_LENS_CMDS: ReadonlySet<number> = new Set([9342]);
 
 export function isDestructiveCmd(cmd: number): boolean {
   return Object.prototype.hasOwnProperty.call(DESTRUCTIVE_CMDS, cmd);
+}
+
+const NOMINAL_SD_CAPACITIES_BYTES: readonly number[] = [
+  8, 16, 32, 64, 128, 256, 512, 1000, 2000,
+].map((gb) => gb * 1_000_000_000);
+
+export function estimateNominalSdCapacityBytes(observedBytes: number): number | null {
+  if (!Number.isFinite(observedBytes) || observedBytes <= 0) return null;
+  for (const nominal of NOMINAL_SD_CAPACITIES_BYTES) {
+    if (observedBytes <= nominal * 1.02 && observedBytes >= nominal * 0.72) {
+      return nominal;
+    }
+  }
+  return null;
 }
 
 export function modelSupportsCmd(model: string, cmd: number): boolean {

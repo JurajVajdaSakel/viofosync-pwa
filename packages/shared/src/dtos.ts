@@ -55,6 +55,10 @@ export interface CameraInfoDto {
   firmware: string | null;
   firmware_parts: { version: string; date: string | null; extra: string[] } | null;
   free_space_bytes: number | null;
+  sd_used_bytes?: number | null;
+  sd_total_bytes?: number | null;
+  sd_nominal_bytes?: number | null;
+  sd_used_sampled_at?: number | null;
   ssd_free_space_bytes?: number | null;
   voltage_v?: number | null;
   acc_connected?: boolean | null;
@@ -261,6 +265,14 @@ export interface ClockSyncResultDto {
   time: string;
   date_status: string | null;
   time_status: string | null;
+}
+
+export interface CameraPowerOffResultDto {
+  ok: boolean;
+  auto_power_off_armed: boolean;
+  recording_stopped: boolean;
+  wifi_disabled: boolean;
+  message: string;
 }
 
 export type { LocationPlace };

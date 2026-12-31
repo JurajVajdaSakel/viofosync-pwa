@@ -8,6 +8,7 @@ import {
   parseMp4Duration,
   rebaseToFilenameClock,
 } from '../src/gps/mp4-gps.js';
+import { buildDayJourneysAndStops } from '../src/gps/journeys.js';
 import { BufferRangeReader } from '../src/novatek/novatek.service.js';
 
 function box(type: string, payload: Buffer): Buffer {
@@ -173,5 +174,26 @@ describe('binary MP4 duration, GPS extraction, outlier filtering & anomaly detec
 
     const rebased = rebaseToFilenameClock(clean, 500);
     expect(rebased[0].ts).toBe(1); // |delta| = 499s < 900s snaps to 0
+  });
+
+  it('counts hard_brake and hard_accel separately per journey in buildDayJourneysAndStops', () => {
+    const pts = [
+      { ts: 100, lat: 43.7, lon: -79.4, speedMps: 10, bearing: 90 },
+      { ts: 110, lat: 43.7, lon: -79.395, speedMps: 20, bearing: 90 },
+      { ts: 120, lat: 43.7, lon: -79.39, speedMps: 15, bearing: 90 },
+    ];
+    const { journeys } = buildDayJourneysAndStops(
+      pts,
+      '2026-12-31',
+      [100],
+      [
+        { ts: 105, kind: 'hard_accel' },
+        { ts: 112, kind: 'hard_brake' },
+        { ts: 118, kind: 'hard_accel' },
+      ],
+      () => ({ label: null, kind: null }),
+    );
+    expect(journeys).toHaveLength(1);
+    expect(journeys[0]).toMatchObject({ anomaly_count: 3, brake_count: 1, accel_count: 2 });
   });
 });

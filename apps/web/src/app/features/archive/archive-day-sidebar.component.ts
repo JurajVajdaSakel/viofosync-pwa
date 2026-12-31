@@ -50,7 +50,7 @@ import { VsButtonComponent, VsTagComponent, VsTooltipDirective } from '../../sha
           label="Incidents"
           size="xs"
           [severity]="onlyIncidents() ? 'danger' : 'secondary'"
-          tooltip="Show only days with braking anomalies or RO event clips"
+          tooltip="Show only days with driving anomalies (hard brake, hard accel, impact) or RO event clips"
           (clicked)="toggleIncidents.emit()"
         />
       </div>
@@ -71,7 +71,7 @@ import { VsButtonComponent, VsTagComponent, VsTooltipDirective } from '../../sha
             <span>{{ d.clip_count }} clips</span>
             <span>· {{ formatBytes(d.total_bytes) }}</span>
             @if (d.anomaly_count > 0) {
-              <vs-tag severity="danger" [value]="d.anomaly_count + ' alerts'" tooltip="Detected hard-braking or impact anomalies" />
+              <vs-tag severity="danger" [value]="d.anomaly_count + ' alerts'" tooltip="Detected driving anomalies (hard brake, hard accel, impact)" />
             }
             @if (d.ro_count > 0) {
               <vs-tag severity="warn" [value]="d.ro_count + ' RO'" tooltip="Locked read-only event clips" />

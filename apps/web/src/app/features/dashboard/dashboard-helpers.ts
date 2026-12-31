@@ -1,12 +1,13 @@
-import type {
-  DashboardDto,
-  DashboardIncidentItemDto,
-  DistanceUnits,
-  ExportJobState,
-  JourneyListItemDto,
-  StorageUsageDto,
-  SyncErrorPayload,
-  SyncStatusPayload,
+import {
+  anomalyDisplayMeta,
+  type DashboardDto,
+  type DashboardIncidentItemDto,
+  type DistanceUnits,
+  type ExportJobState,
+  type JourneyListItemDto,
+  type StorageUsageDto,
+  type SyncErrorPayload,
+  type SyncStatusPayload,
 } from '@viofosync/shared';
 import type { VsSeverity } from '../../shared/ui/vs-button.component';
 
@@ -59,13 +60,12 @@ export function incidentBadge(item: DashboardIncidentItemDto): { label: string; 
     item.peak_g !== null && Number.isFinite(item.peak_g) ? ` ${item.peak_g.toFixed(2)}g` : '';
   switch (item.kind) {
     case 'hard_brake':
-      return { label: `Hard Brake${gSuffix}`, severity: 'danger' };
     case 'impact_e':
-      return { label: `Impact${gSuffix}`, severity: 'danger' };
     case 'sharp_turn':
-      return { label: `Sharp Turn${gSuffix}`, severity: 'warn' };
-    case 'hard_accel':
-      return { label: `Hard Accel${gSuffix}`, severity: 'warn' };
+    case 'hard_accel': {
+      const meta = anomalyDisplayMeta(item.kind);
+      return { label: `${meta.label}${gSuffix}`, severity: meta.severity };
+    }
     case 'ro':
       return { label: 'Locked RO', severity: 'danger' };
     case 'locked':

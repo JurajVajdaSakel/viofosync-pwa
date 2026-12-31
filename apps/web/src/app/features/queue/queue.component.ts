@@ -12,6 +12,7 @@ import {
 } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import type {
+  CameraPowerOffResultDto,
   ItemProgressPayload,
   QueueDaySummaryDto,
   QueueItemDto,
@@ -85,6 +86,16 @@ const MAX_PRESERVED_PAGES = 5;
             severity="secondary"
             tooltip="Move recordings from the last 2 hours to the front of the queue"
             (clicked)="prioritizeRecent(2)"
+          />
+          <vs-button
+            label="Turn Off Camera"
+            icon="power"
+            size="sm"
+            severity="secondary"
+            [loading]="poweringOff()"
+            [disabled]="cameraOffline()"
+            tooltip="Stop recording, turn off Wi-Fi, and arm ~10 min auto power-off"
+            (clicked)="powerOffCamera()"
           />
         </div>
       </div>
@@ -251,6 +262,7 @@ export class QueueComponent implements OnInit, OnDestroy {
   readonly showRo = signal(true);
   readonly selected = signal<Set<string>>(new Set());
   readonly notice = signal<string | null>(null);
+  readonly poweringOff = signal(false);
   readonly previewVisible = signal(false);
   readonly previewFilename = signal<string | null>(null);
   readonly previewFailed = signal(false);
@@ -261,6 +273,7 @@ export class QueueComponent implements OnInit, OnDestroy {
   private lastSeenActiveFile: string | null | undefined = undefined;
 
   readonly failedCount = computed(() => this.summary()?.failed ?? 0);
+  readonly cameraOffline = computed(() => this.ws.syncStatus().dashcam_online === false);
   readonly retryHeaderLabel = computed(() => {
     const f = this.failedCount();
     return f > 0 ? `Retry Failed (${f})` : 'Retry Failed';
@@ -646,6 +659,23 @@ export class QueueComponent implements OnInit, OnDestroy {
       await this.reload(true);
     } catch (err: unknown) {
       this.notice.set(apiErrorMsg(err, 'Prioritize recent failed'));
+    }
+  }
+
+  async powerOffCamera(): Promise<void> {
+    const active = this.ws.syncStatus().active_file;
+    const extra = active ? ` Note: ${active} is currently downloading and will be interrupted.` : '';
+    if (!window.confirm(`Turn off the dashcam? This stops recording, disables Wi-Fi, and arms ~10 min auto power-off.${extra}`)) {
+      return;
+    }
+    this.poweringOff.set(true);
+    try {
+      const res = await firstValueFrom(this.http.post<CameraPowerOffResultDto>('/api/camera/power-off', {}));
+      this.notice.set(res.message);
+    } catch (err: unknown) {
+      this.notice.set(apiErrorMsg(err, 'Camera power-off failed'));
+    } finally {
+      this.poweringOff.set(false);
     }
   }
 

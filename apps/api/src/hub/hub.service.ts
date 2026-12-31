@@ -11,6 +11,7 @@ export class HubService implements OnModuleDestroy {
   private readonly alive = new WeakMap<WebSocket, boolean>();
   private readonly statusListeners = new Set<(status: SyncStatusPayload) => void>();
   private readonly syncTriggerListeners = new Set<() => void>();
+  private readonly sdUsageByAddress = new Map<string, { usedBytes: number; fileCount: number; sampledAt: number }>();
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private wss: WebSocketServer | null = null;
 
@@ -120,6 +121,35 @@ export class HubService implements OnModuleDestroy {
 
   requestSyncTrigger(): void {
     for (const fn of this.syncTriggerListeners) fn();
+  }
+
+  private normalizeAddrKey(address: string): string {
+    return address.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '').toLowerCase();
+  }
+
+  recordSdUsage(address: string, usedBytes: number, fileCount: number): void {
+    const key = this.normalizeAddrKey(address);
+    if (!key) return;
+    this.sdUsageByAddress.set(key, {
+      usedBytes: Math.max(0, Math.round(usedBytes)),
+      fileCount: Math.max(0, Math.floor(fileCount)),
+      sampledAt: Math.floor(Date.now() / 1000),
+    });
+  }
+
+  adjustSdUsage(address: string, deltaBytes: number): void {
+    const key = this.normalizeAddrKey(address);
+    const current = this.sdUsageByAddress.get(key);
+    if (!current || !Number.isFinite(deltaBytes)) return;
+    this.sdUsageByAddress.set(key, {
+      usedBytes: Math.max(0, Math.round(current.usedBytes + deltaBytes)),
+      fileCount: current.fileCount,
+      sampledAt: Math.floor(Date.now() / 1000),
+    });
+  }
+
+  getSdUsage(address: string): { usedBytes: number; fileCount: number; sampledAt: number } | null {
+    return this.sdUsageByAddress.get(this.normalizeAddrKey(address)) ?? null;
   }
 
   updateStatus(patch: Partial<SyncStatusPayload>): void {
