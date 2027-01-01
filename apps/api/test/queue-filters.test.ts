@@ -267,4 +267,173 @@ describe('QueueService state filtering, sorting, summary & day breakdown', () =>
       '2026_1230_120000_0003F.MP4',
     ]);
   });
+
+  it('supports unverified camera deletes with explicit flag, enforces protection/size guards, and short-circuits unreachable camera', async () => {
+    const http = await import('node:http');
+    const deleteCalls: string[] = [];
+    const srv = http.createServer((req, res) => {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (req.method === 'HEAD') {
+        res.writeHead(200, { 'content-length': '999' });
+        res.end();
+        return;
+      }
+      if (u.searchParams.get('cmd') === '4003') {
+        deleteCalls.push(req.url ?? '');
+        res.writeHead(200, { 'content-type': 'text/xml' });
+        res.end('<Function><Cmd>4003</Cmd><Status>0</Status></Function>');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    const port = (srv.address() as { port: number }).port;
+    const addr = `127.0.0.1:${port}`;
+
+    try {
+      const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viofosync-qdel-cfg-'));
+      const recDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viofosync-qdel-rec-'));
+      tmpDirs.push(cfgDir, recDir);
+      process.env.CONFIG_DIR = cfgDir;
+      process.env.RECORDINGS = recDir;
+      process.env.VIOFOSYNC_DISABLE_WORKERS = '1';
+
+      activeApp = await createApp();
+      await activeApp.init();
+      await activeApp.getHttpAdapter().getInstance().ready();
+
+      const setupRes = await activeApp.inject({
+        method: 'POST',
+        url: '/setup',
+        payload: {
+          address: addr,
+          password: 'queue-delete-password-123',
+          confirm: 'queue-delete-password-123',
+          scope: 'everything',
+        },
+      });
+      expect(setupRes.statusCode).toBe(201);
+      const cookie = extractCookie(setupRes.headers['set-cookie']);
+      const meRes = await activeApp.inject({ method: 'GET', url: '/api/auth/csrf', headers: { cookie } });
+      const csrf = (meRes.json() as { csrf: string }).csrf;
+      const headers = { cookie, 'x-csrf-token': csrf };
+
+      const db = activeApp.get(DbService);
+      const hub = activeApp.get(HubService);
+      const queue = activeApp.get(QueueService);
+      hub.recordSdUsage(addr, 5000, 5);
+      const now = Math.floor(Date.now() / 1000);
+      const localDonePath = queue.destPathFor('2026_1230_140000_0004F.MP4', now, false);
+      fs.mkdirSync(path.dirname(localDonePath), { recursive: true });
+      fs.writeFileSync(localDonePath, Buffer.alloc(100, 0x01));
+
+      const ins = db.sqlite.prepare(
+        `INSERT INTO download_queue
+          (filename, source_dir, remote_size, recorded_at, camera, event_type, state, locked, enqueued_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      ins.run('2026_1230_140000_0001F.MP4', '/DCIM/Movie/2026_1230_140000_0001F.MP4', 1000, now, 'F', 'normal', 'pending', 0, now);
+      ins.run('2026_1230_140000_0002F.MP4', '/DCIM/Movie/RO/2026_1230_140000_0002F.MP4', 1000, now, 'F', 'event', 'pending', 0, now);
+      ins.run('2026_1230_140000_0003F.MP4', '/DCIM/Movie/2026_1230_140000_0003F.MP4', 1000, now, 'F', 'normal', 'pending', 1, now);
+      ins.run('2026_1230_140000_0004F.MP4', '/DCIM/Movie/2026_1230_140000_0004F.MP4', 100, now, 'F', 'normal', 'done', 0, now);
+      ins.run('2026_1230_140000_0005F.MP4', '/DCIM/Movie/2026_1230_140000_0005F.MP4', 1000, now, 'F', 'normal', 'gone', 0, now);
+
+      // 1. Without allow_unverified, pending clip is refused with not_downloaded and 0 cmd=4003 calls
+      const r1 = await activeApp.inject({
+        method: 'POST',
+        url: '/api/queue/delete-camera',
+        headers,
+        payload: { filenames: ['2026_1230_140000_0001F.MP4'] },
+      });
+      expect(r1.statusCode).toBe(201);
+      expect(r1.json()).toMatchObject({
+        deleted: 0,
+        refused: [{ filename: '2026_1230_140000_0001F.MP4', code: 'not_downloaded' }],
+      });
+      expect(deleteCalls.length).toBe(0);
+
+      // 2. With allow_unverified=true (force=false): 0001 deleted, RO/locked/gone/size_mismatch refused
+      const r2 = await activeApp.inject({
+        method: 'POST',
+        url: '/api/queue/delete-camera',
+        headers,
+        payload: {
+          filenames: [
+            '2026_1230_140000_0001F.MP4',
+            '2026_1230_140000_0002F.MP4',
+            '2026_1230_140000_0003F.MP4',
+            '2026_1230_140000_0004F.MP4',
+            '2026_1230_140000_0005F.MP4',
+          ],
+          allow_unverified: true,
+        },
+      });
+      expect(r2.statusCode).toBe(201);
+      const b2 = r2.json() as {
+        deleted: number;
+        deleted_verified: number;
+        deleted_unverified: number;
+        refused: Array<{ filename: string; code: string }>;
+      };
+      expect(b2.deleted).toBe(1);
+      expect(b2.deleted_verified).toBe(0);
+      expect(b2.deleted_unverified).toBe(1);
+      expect(b2.refused.map((r) => [r.filename, r.code]).sort()).toEqual([
+        ['2026_1230_140000_0002F.MP4', 'ro_protected'],
+        ['2026_1230_140000_0003F.MP4', 'locked'],
+        ['2026_1230_140000_0004F.MP4', 'size_mismatch'],
+        ['2026_1230_140000_0005F.MP4', 'already_gone'],
+      ]);
+      expect(deleteCalls).toEqual(['/?custom=1&cmd=4003&str=A:%5CDCIM%5CMovie%5C2026_1230_140000_0001F.MP4']);
+      expect(hub.getSdUsage(addr)?.usedBytes).toBe(4000);
+      const row1 = db.sqlite
+        .prepare("SELECT state, skip_reason FROM download_queue WHERE filename = '2026_1230_140000_0001F.MP4'")
+        .get() as { state: string; skip_reason: string };
+      expect(row1).toEqual({ state: 'gone', skip_reason: 'deleted_unverified' });
+
+      // downloadNext must never resurrect gone clips
+      expect(queue.downloadNext(['2026_1230_140000_0001F.MP4'])).toBe(0);
+
+      // 3. With allow_unverified=true and force=true: RO and locked succeed
+      const r3 = await activeApp.inject({
+        method: 'POST',
+        url: '/api/queue/delete-camera',
+        headers,
+        payload: {
+          filenames: ['2026_1230_140000_0002F.MP4', '2026_1230_140000_0003F.MP4'],
+          allow_unverified: true,
+          force: true,
+        },
+      });
+      expect(r3.json()).toMatchObject({ deleted: 2, deleted_unverified: 2, refused: [] });
+      expect(hub.getSdUsage(addr)?.usedBytes).toBe(2000);
+
+      // 4. Unreachable camera short-circuits after first failure
+      await activeApp.get(SettingsService).update({ ADDRESS: '127.0.0.1:1', ADDRESS_FALLBACK: '' });
+      db.sqlite
+        .prepare("UPDATE download_queue SET state = 'pending' WHERE filename IN ('2026_1230_140000_0002F.MP4', '2026_1230_140000_0003F.MP4')")
+        .run();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+      const r4 = await activeApp.inject({
+        method: 'POST',
+        url: '/api/queue/delete-camera',
+        headers,
+        payload: {
+          filenames: ['2026_1230_140000_0002F.MP4', '2026_1230_140000_0003F.MP4'],
+          allow_unverified: true,
+          force: true,
+        },
+      });
+      expect(r4.json()).toMatchObject({
+        deleted: 0,
+        refused: [
+          { filename: '2026_1230_140000_0002F.MP4', code: 'camera_unreachable' },
+          { filename: '2026_1230_140000_0003F.MP4', code: 'camera_unreachable' },
+        ],
+      });
+    } finally {
+      if (srv.listening) await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
 });

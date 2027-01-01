@@ -68,6 +68,7 @@ import {
   CameraUnreachableError,
 } from '../cameras/coordinator.service.js';
 import {
+  cameraPathBasename,
   formatClockStrings,
   isValidJpegBuffer,
   normalizeHdrTime,
@@ -79,6 +80,7 @@ import {
   parseStatusOk,
   parseVoltageVolts,
   sanitizeWatermarkText,
+  toCameraDrivePath,
   toCameraWindowsPath,
 } from './novatek-parsers.js';
 
@@ -1285,10 +1287,30 @@ export class NovatekService {
     return `${normalizeBaseUrl(address)}${cleanPath}`;
   }
 
-  async headSize(address: string, filepath: string, timeoutMs = 10_000): Promise<number | null> {
+  private throwIfAborted(signal?: AbortSignal): void {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error('Download aborted');
+    }
+  }
+
+  private unlinkQuietly(filePath: string): void {
+    try {
+      fs.unlinkSync(filePath);
+    } catch {
+      // Ignore
+    }
+  }
+
+  async headSize(address: string, filepath: string, timeoutMs = 10_000, signal?: AbortSignal): Promise<number | null> {
+    this.throwIfAborted(signal);
     const url = this.remoteFileUrl(address, filepath);
     return this.coordinator.runHttp(address, async () => {
-      const res = await undiciRequest(url, { method: 'HEAD', headersTimeout: timeoutMs, bodyTimeout: timeoutMs });
+      const res = await undiciRequest(url, {
+        method: 'HEAD',
+        headersTimeout: timeoutMs,
+        bodyTimeout: timeoutMs,
+        ...(signal ? { signal } : {}),
+      });
       await res.body.dump();
       if (res.statusCode !== 200) return null;
       const len = Number(res.headers['content-length']);
@@ -1330,6 +1352,53 @@ export class NovatekService {
     };
   }
 
+  private async streamDownloadToFile(
+    url: string,
+    partPath: string,
+    expected: number,
+    opts: { timeoutMs?: number; signal?: AbortSignal; onProgress?: (bytesDone: number, totalBytes: number) => void },
+  ): Promise<number> {
+    this.throwIfAborted(opts.signal);
+    const timeout = opts.timeoutMs ?? 30_000;
+    const res = await undiciRequest(url, {
+      method: 'GET',
+      headers: { 'user-agent': UA },
+      headersTimeout: timeout,
+      bodyTimeout: timeout,
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+    if (res.statusCode !== 200) {
+      await res.body.dump();
+      throw new Error(`HTTP ${res.statusCode} downloading ${url}`);
+    }
+    const headerLen = Number(res.headers['content-length'] ?? expected);
+    let written = 0;
+    const out = fs.createWriteStream(partPath);
+    const src = res.body;
+    src.on('data', (chunk: Buffer) => {
+      written += chunk.length;
+      // Active-recording safety guard: abort if stream outgrows expected size
+      if (headerLen > 0 && written > headerLen) {
+        src.destroy(new DownloadDeferredError(`stream outgrew expected size (${written} > ${headerLen})`));
+        return;
+      }
+      opts.onProgress?.(written, headerLen);
+    });
+    try {
+      await pipeline(src, out, opts.signal ? { signal: opts.signal } : undefined);
+    } catch (err) {
+      out.destroy();
+      this.unlinkQuietly(partPath);
+      throw err;
+    }
+    const isShort = (headerLen > 0 && written !== headerLen) || (expected > 0 && written < expected);
+    if (isShort) {
+      this.unlinkQuietly(partPath);
+      throw new Error(`incomplete download: got ${written} of ${headerLen || expected} bytes`);
+    }
+    return written;
+  }
+
   async downloadFile(
     address: string,
     filepath: string,
@@ -1337,78 +1406,68 @@ export class NovatekService {
     opts: {
       expectedSize?: number | null;
       timeoutMs?: number;
+      signal?: AbortSignal;
       onProgress?: (bytesDone: number, totalBytes: number) => void;
     } = {},
   ): Promise<number> {
+    this.throwIfAborted(opts.signal);
     const url = this.remoteFileUrl(address, filepath);
-    const exactSize = await this.headSize(address, filepath, opts.timeoutMs ?? 15_000);
+    const exactSize = await this.headSize(address, filepath, opts.timeoutMs ?? 15_000, opts.signal);
     const expected = exactSize ?? opts.expectedSize ?? 0;
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
     const partPath = `${destPath}.part`;
 
     return this.coordinator.runDownload(address, async () => {
-      const res = await undiciRequest(url, {
-        method: 'GET',
-        headers: { 'user-agent': UA },
-        headersTimeout: opts.timeoutMs ?? 30_000,
-        bodyTimeout: opts.timeoutMs ?? 30_000,
-      });
-      if (res.statusCode !== 200) {
-        await res.body.dump();
-        throw new Error(`HTTP ${res.statusCode} downloading ${url}`);
-      }
-      const headerLen = Number(res.headers['content-length'] ?? expected);
-      let written = 0;
-      const out = fs.createWriteStream(partPath);
-      const src = res.body;
-      src.on('data', (chunk: Buffer) => {
-        written += chunk.length;
-        // Active-recording safety guard: abort if stream outgrows expected size
-        if (headerLen > 0 && written > headerLen) {
-          src.destroy(new DownloadDeferredError(`stream outgrew expected size (${written} > ${headerLen})`));
-          return;
-        }
-        opts.onProgress?.(written, headerLen);
-      });
-      try {
-        await pipeline(src, out);
-      } catch (err) {
-        out.destroy();
-        try {
-          fs.unlinkSync(partPath);
-        } catch {
-          // Ignore
-        }
-        throw err;
-      }
-      if ((headerLen > 0 && written !== headerLen) || (expected > 0 && written < expected)) {
-        try {
-          fs.unlinkSync(partPath);
-        } catch {
-          // Ignore
-        }
-        throw new Error(`incomplete download: got ${written} of ${headerLen || expected} bytes`);
+      const written = await this.streamDownloadToFile(url, partPath, expected, opts);
+      if (opts.signal?.aborted) {
+        this.unlinkQuietly(partPath);
+        this.throwIfAborted(opts.signal);
       }
       fs.renameSync(partPath, destPath);
       return written;
     });
   }
 
+  private assertCameraDeletePath(filepath: string, expectedFilename?: string): void {
+    if (!filepath) {
+      throw new CameraValidationError('empty remote filepath');
+    }
+    const norm = filepath.trim().replace(/\\/g, '/').replace(/^[A-Za-z]:/, '');
+    if (norm.toLowerCase().startsWith('/import/')) {
+      throw new CameraValidationError('Not a camera recording path');
+    }
+    if (expectedFilename && cameraPathBasename(filepath) !== expectedFilename) {
+      throw new CameraValidationError('Not a camera recording path');
+    }
+  }
+
+  private async sendDeleteOneFile(
+    address: string,
+    filepath: string,
+    expectedFilename?: string,
+  ): Promise<boolean> {
+    this.assertCameraDeletePath(filepath, expectedFilename);
+    // Real Viofo firmware requires A:\DCIM\Movie\... with ':' left unencoded in str=.
+    const drivePath = toCameraDrivePath(filepath);
+    const encodedPath = encodeURIComponent(drivePath).replace(/%3A/gi, ':');
+    const url = `${normalizeBaseUrl(address)}/?custom=1&cmd=${CMD_DELETE_ONE_FILE}&str=${encodedPath}`;
+    const raw = await this.coordinator.runControl(address, () => this.httpGet(url));
+    return parseStatusOk(flatTags(raw));
+  }
+
   /**
-   * Verified 3-guard delete (the ONLY permitted path invoking cmd=4003):
+   * Verified 3-guard delete (preferred path invoking cmd=4003):
    * 1. Explicit `roAllowed` guard for RO/ clips.
    * 2. Local file exists and matches exact remote HEAD size.
-   * 3. Remote file path is non-empty and serialized through controlMutex.
+   * 3. Remote file path is a valid camera path and serialized through controlMutex.
    */
   async deleteRemoteVerified(
     address: string,
     filepath: string,
     localPath: string,
-    opts: { roAllowed: boolean },
+    opts: { roAllowed: boolean; expectedFilename?: string },
   ): Promise<boolean> {
-    if (!filepath) {
-      throw new CameraValidationError('empty remote filepath');
-    }
+    this.assertCameraDeletePath(filepath, opts.expectedFilename);
     if (isRoSource(filepath) && !opts.roAllowed) {
       throw new DestructiveCommandError('Refusing to delete RO/ clip because DELETE_RO_AFTER_DOWNLOAD is off');
     }
@@ -1422,10 +1481,25 @@ export class NovatekService {
         `Refusing remote delete: size mismatch (local=${localSize}, remote=${remoteSize})`,
       );
     }
-    const qs = new URLSearchParams({ custom: '1', cmd: String(CMD_DELETE_ONE_FILE), str: filepath });
-    const url = `${normalizeBaseUrl(address)}/?${qs.toString()}`;
-    const raw = await this.coordinator.runControl(address, () => this.httpGet(url));
-    const tags = flatTags(raw);
-    return tags.Status === '0';
+    return this.sendDeleteOneFile(address, filepath, opts.expectedFilename);
+  }
+
+  /**
+   * Explicit user-confirmed unverified delete (for undownloaded clips).
+   * Bypasses local-copy size verification ONLY when `userConfirmed === true`.
+   */
+  async deleteRemoteUnverified(
+    address: string,
+    filepath: string,
+    opts: { roAllowed: boolean; userConfirmed: boolean; expectedFilename?: string },
+  ): Promise<boolean> {
+    if (!opts.userConfirmed) {
+      throw new DestructiveCommandError('Refusing unverified remote delete without explicit user confirmation');
+    }
+    this.assertCameraDeletePath(filepath, opts.expectedFilename);
+    if (isRoSource(filepath) && !opts.roAllowed) {
+      throw new DestructiveCommandError('Refusing to delete RO/ clip without explicit confirmation');
+    }
+    return this.sendDeleteOneFile(address, filepath, opts.expectedFilename);
   }
 }

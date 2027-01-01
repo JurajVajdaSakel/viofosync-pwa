@@ -5,6 +5,7 @@ import {
   StorageSwitchBusyError,
 } from '../src/cameras/coordinator.service.js';
 import {
+  cameraPathBasename,
   formatClockStrings,
   isValidJpegBuffer,
   normalizeHdrTime,
@@ -15,6 +16,7 @@ import {
   parseStatusOk,
   parseVoltageVolts,
   sanitizeWatermarkText,
+  toCameraDrivePath,
   toCameraWindowsPath,
 } from '../src/novatek/novatek-parsers.js';
 import { CameraValidationError, DestructiveCommandError, NovatekService } from '../src/novatek/novatek.service.js';
@@ -435,5 +437,87 @@ describe('CameraConnectionCoordinator & Novatek safety', () => {
     expect(info.sd_nominal_bytes).toBe(128_000_000_000);
     expect(typeof info.sd_used_sampled_at).toBe('number');
     hub.onModuleDestroy();
+  });
+
+  it('formats cmd=4003 drive paths with unencoded colon and guards verified/unverified deletes', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const http = await import('node:http');
+
+    expect(toCameraDrivePath('/DCIM/Movie/2026_0315_120000_0001F.MP4')).toBe('A:\\DCIM\\Movie\\2026_0315_120000_0001F.MP4');
+    expect(toCameraDrivePath('A:\\DCIM\\Movie\\RO\\2026_0315_120000_0002F.MP4')).toBe('A:\\DCIM\\Movie\\RO\\2026_0315_120000_0002F.MP4');
+    expect(toCameraDrivePath('b:/DCIM/Movie/2026_0315_120000_0003F.MP4')).toBe('B:\\DCIM\\Movie\\2026_0315_120000_0003F.MP4');
+    expect(cameraPathBasename('A:\\DCIM\\Movie\\RO\\2026_0315_120000_0002F.MP4')).toBe('2026_0315_120000_0002F.MP4');
+    expect(cameraPathBasename('/DCIM/Movie/clip.MP4/')).toBe('clip.MP4');
+
+    const rawUrls: string[] = [];
+    const srv = http.createServer((req, res) => {
+      if (req.method === 'HEAD') {
+        res.writeHead(200, { 'content-length': '5' });
+        res.end();
+        return;
+      }
+      rawUrls.push(req.url ?? '');
+      res.writeHead(200, { 'content-type': 'text/xml' });
+      res.end('<Function><Cmd>4003</Cmd><Status>0</Status></Function>');
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'viofosync-del-'));
+    try {
+      const port = (srv.address() as { port: number }).port;
+      const addr = `127.0.0.1:${port}`;
+      const novatek = new NovatekService(new CameraConnectionCoordinator());
+      const localFile = path.join(tmpDir, '2026_0315_120000_0001F.MP4');
+      fs.writeFileSync(localFile, Buffer.from('12345'));
+
+      // Verified delete sends A:%5CDCIM%5CMovie%5C... with unencoded colon
+      expect(
+        await novatek.deleteRemoteVerified(addr, '/DCIM/Movie/2026_0315_120000_0001F.MP4', localFile, {
+          roAllowed: false,
+          expectedFilename: '2026_0315_120000_0001F.MP4',
+        }),
+      ).toBe(true);
+      expect(rawUrls[0]).toBe('/?custom=1&cmd=4003&str=A:%5CDCIM%5CMovie%5C2026_0315_120000_0001F.MP4');
+
+      // Unverified delete guards
+      await expect(
+        novatek.deleteRemoteUnverified(addr, '/DCIM/Movie/2026_0315_120000_0001F.MP4', {
+          roAllowed: false,
+          userConfirmed: false,
+        }),
+      ).rejects.toThrow(DestructiveCommandError);
+      await expect(
+        novatek.deleteRemoteUnverified(addr, '/DCIM/Movie/RO/2026_0315_120000_0002F.MP4', {
+          roAllowed: false,
+          userConfirmed: true,
+        }),
+      ).rejects.toThrow(DestructiveCommandError);
+      await expect(
+        novatek.deleteRemoteUnverified(addr, '/import/2026_0315_120000_0001F.MP4', {
+          roAllowed: true,
+          userConfirmed: true,
+        }),
+      ).rejects.toThrow(CameraValidationError);
+      await expect(
+        novatek.deleteRemoteUnverified(addr, '/DCIM/Movie/wrong.MP4', {
+          roAllowed: true,
+          userConfirmed: true,
+          expectedFilename: '2026_0315_120000_0001F.MP4',
+        }),
+      ).rejects.toThrow(CameraValidationError);
+
+      expect(
+        await novatek.deleteRemoteUnverified(addr, '/DCIM/Movie/RO/2026_0315_120000_0002F.MP4', {
+          roAllowed: true,
+          userConfirmed: true,
+          expectedFilename: '2026_0315_120000_0002F.MP4',
+        }),
+      ).toBe(true);
+      expect(rawUrls[1]).toBe('/?custom=1&cmd=4003&str=A:%5CDCIM%5CMovie%5CRO%5C2026_0315_120000_0002F.MP4');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
   });
 });

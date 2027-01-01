@@ -5,7 +5,6 @@ import {
   BadRequestException,
   Body,
   Controller,
-  ForbiddenException,
   Get,
   Inject,
   NotFoundException,
@@ -19,16 +18,21 @@ import {
 import type { FastifyReply } from 'fastify';
 import type {
   CameraVehicleDto,
+  QueueDeleteCameraRefusalCode,
+  QueueDeleteCameraRefusalDto,
+  QueueDeleteCameraRequestDto,
+  QueueDeleteCameraResultDto,
   QueueSortMode,
   QueueStateFilter,
   SyncScope,
 } from '@viofosync/shared';
-import { QUEUE_SORT_MODES, QUEUE_STATE_FILTERS, SYNC_SCOPES } from '@viofosync/shared';
+import { isRoSource, QUEUE_SORT_MODES, QUEUE_STATE_FILTERS, SYNC_SCOPES } from '@viofosync/shared';
 import { CsrfGuard, SessionGuard } from '../auth/auth.guards.js';
 import { SettingsService } from '../config/settings.service.js';
 import { HubService } from '../hub/hub.service.js';
-import { NovatekService } from '../novatek/novatek.service.js';
-import { CameraConnectionCoordinator } from '../cameras/coordinator.service.js';
+import { cameraPathBasename } from '../novatek/novatek-parsers.js';
+import { CameraValidationError, DestructiveCommandError, NovatekService } from '../novatek/novatek.service.js';
+import { CameraConnectionCoordinator, CameraUnreachableError } from '../cameras/coordinator.service.js';
 import { CamerasService } from '../cameras/cameras.service.js';
 import { DbService } from '../db/db.service.js';
 import { QueueService } from './queue.service.js';
@@ -252,8 +256,14 @@ export class QueueController {
 
   @Post('queue/skip')
   @UseGuards(CsrfGuard)
-  skip(@Body() body: { filenames?: string[] }) {
-    return { ok: true, updated: this.queue.skip(body?.filenames ?? []) };
+  async skip(@Body() body: { filenames?: string[] }) {
+    const filenames = body?.filenames ?? [];
+    let updated = this.queue.skip(filenames);
+    if (await this.worker.cancelActiveDownloadIfMatching(filenames, 'skipped')) {
+      updated += 1;
+      this.queue.emitQueueChanged();
+    }
+    return { ok: true, updated };
   }
 
   @Post('queue/unskip')
@@ -274,38 +284,198 @@ export class QueueController {
     return { ok: true, updated: this.queue.setLocked(body?.filenames ?? [], false) };
   }
 
-  private async deleteOneQueuedRow(
-    r: { filename: string; source_dir: string; recorded_at: number | null; locked: number; camera_id: number | null },
-    opts: { force: boolean; defaultDeleteRo: boolean; globalCandidates: string[]; vehicleMap: ReadonlyMap<number, CameraVehicleDto> },
-  ): Promise<{ deleted: true } | { deleted: false; reason: string }> {
-    if (r.locked && !opts.force) return { deleted: false, reason: 'locked' };
-    const veh = r.camera_id ? opts.vehicleMap.get(r.camera_id) : undefined;
-    const vehCandidates = veh ? this.coordinator.orderCandidates(veh.address_primary, veh.address_fallback) : [];
-    const candidates = vehCandidates.length > 0 ? vehCandidates : opts.globalCandidates;
-    if (candidates.length === 0) return { deleted: false, reason: 'no camera address configured' };
+  private isNonCameraDeleteRow(r: { filename: string; source_dir: string; manual: number }): boolean {
+    if (r.manual === 1) return true;
+    const normPath = (r.source_dir ?? '').trim().replace(/\\/g, '/').replace(/^[A-Za-z]:/, '');
+    if (!normPath || normPath.toLowerCase().startsWith('/import/')) return true;
+    return cameraPathBasename(r.source_dir) !== r.filename;
+  }
 
-    const isRo = r.source_dir.replace(/\\/g, '/').toUpperCase().includes('/RO/');
-    const localPath = this.queue.destPathFor(r.filename, r.recorded_at ?? 0, isRo);
-    try {
-      const { result: deletedOk } = await this.coordinator.withFailover(candidates, (addr) =>
-        this.novatek.deleteRemoteVerified(addr, r.source_dir, localPath, {
-          roAllowed: (veh ? veh.delete_ro_after_download : opts.defaultDeleteRo) && opts.force,
-        }),
-      );
-      if (!deletedOk) return { deleted: false, reason: 'camera refused delete' };
-      this.db.sqlite.prepare("UPDATE download_queue SET state = 'gone' WHERE filename = ?").run(r.filename);
-      return { deleted: true };
-    } catch (err) {
-      if (err instanceof ForbiddenException) return { deleted: false, reason: err.message };
-      return { deleted: false, reason: err instanceof Error ? err.message : String(err) };
+  private resolveDeleteCandidates(
+    cameraId: number | null,
+    globalCandidates: string[],
+    vehicleMap: ReadonlyMap<number, CameraVehicleDto>,
+  ): string[] {
+    const veh = cameraId ? vehicleMap.get(cameraId) : undefined;
+    const vehCandidates = veh ? this.coordinator.orderCandidates(veh.address_primary, veh.address_fallback) : [];
+    return vehCandidates.length > 0 ? vehCandidates : globalCandidates;
+  }
+
+  private checkDeleteProtection(
+    r: { filename: string; source_dir: string; locked: number; state: string; manual: number },
+    force: boolean,
+  ): QueueDeleteCameraRefusalDto | null {
+    if (r.state === 'gone') {
+      return { filename: r.filename, code: 'already_gone', reason: 'already deleted from camera' };
     }
+    if (this.isNonCameraDeleteRow(r)) {
+      return { filename: r.filename, code: 'error', reason: 'not a camera recording (imported clip)' };
+    }
+    if (r.locked && !force) {
+      return { filename: r.filename, code: 'locked', reason: 'locked clip' };
+    }
+    if (isRoSource(r.source_dir) && !force) {
+      return { filename: r.filename, code: 'ro_protected', reason: 'RO event clip is protected' };
+    }
+    return null;
+  }
+
+  private prepareCameraDeleteRow(
+    r: {
+      filename: string;
+      source_dir: string;
+      recorded_at: number | null;
+      remote_size: number | null;
+      locked: number;
+      state: string;
+      manual: number;
+      camera_id: number | null;
+    },
+    opts: {
+      force: boolean;
+      allowUnverified: boolean;
+      globalCandidates: string[];
+      vehicleMap: ReadonlyMap<number, CameraVehicleDto>;
+    },
+  ):
+    | {
+        ok: true;
+        row: typeof r;
+        localPath: string;
+        useVerified: boolean;
+        candidates: string[];
+      }
+    | { ok: false; refusal: QueueDeleteCameraRefusalDto } {
+    const protectedRefusal = this.checkDeleteProtection(r, opts.force);
+    if (protectedRefusal) return { ok: false, refusal: protectedRefusal };
+
+    const candidates = this.resolveDeleteCandidates(r.camera_id, opts.globalCandidates, opts.vehicleMap);
+    if (candidates.length === 0) {
+      return { ok: false, refusal: { filename: r.filename, code: 'no_camera', reason: 'no camera address configured' } };
+    }
+    const localPath = this.queue.destPathFor(r.filename, r.recorded_at ?? 0, isRoSource(r.source_dir));
+    // Never bypass size verification for a completed clip with a local copy.
+    const useVerified = r.state === 'done' && fs.existsSync(localPath);
+    if (!useVerified && !opts.allowUnverified) {
+      return { ok: false, refusal: { filename: r.filename, code: 'not_downloaded', reason: 'not downloaded locally yet' } };
+    }
+    return { ok: true, row: r, localPath, useVerified, candidates };
+  }
+
+  private mapCameraDeleteError(err: unknown): { code: QueueDeleteCameraRefusalCode; reason: string } {
+    if (err instanceof CameraUnreachableError) {
+      return { code: 'camera_unreachable', reason: 'camera unreachable' };
+    }
+    if (err instanceof DestructiveCommandError) {
+      return { code: 'ro_protected', reason: err.message };
+    }
+    if (err instanceof CameraValidationError) {
+      if (/size mismatch/i.test(err.message)) {
+        return { code: 'size_mismatch', reason: 'local and camera file sizes do not match' };
+      }
+      if (/local copy missing/i.test(err.message)) {
+        return { code: 'not_downloaded', reason: 'not downloaded locally yet' };
+      }
+      return { code: 'error', reason: err.message };
+    }
+    return { code: 'error', reason: err instanceof Error ? err.message : String(err) };
+  }
+
+  private async deleteOnePreparedRow(
+    entry: {
+      row: { filename: string; source_dir: string; remote_size: number | null };
+      localPath: string;
+      useVerified: boolean;
+      candidates: string[];
+    },
+    force: boolean,
+  ): Promise<{ deleted: true; usedAddress: string } | { deleted: false; code: QueueDeleteCameraRefusalCode; reason: string }> {
+    const { row, localPath, useVerified, candidates } = entry;
+    try {
+      const { address, result: deletedOk } = await this.coordinator.withFailover(candidates, (addr) =>
+        useVerified
+          ? this.novatek.deleteRemoteVerified(addr, row.source_dir, localPath, {
+              roAllowed: force,
+              expectedFilename: row.filename,
+            })
+          : this.novatek.deleteRemoteUnverified(addr, row.source_dir, {
+              roAllowed: force,
+              userConfirmed: true,
+              expectedFilename: row.filename,
+            }),
+      );
+      if (!deletedOk) {
+        return { deleted: false, code: 'camera_refused', reason: 'camera refused delete' };
+      }
+      const sql = useVerified
+        ? "UPDATE download_queue SET state = 'gone', last_error = NULL WHERE filename = ?"
+        : "UPDATE download_queue SET state = 'gone', skip_reason = 'deleted_unverified', last_error = NULL WHERE filename = ?";
+      this.db.sqlite.prepare(sql).run(row.filename);
+      if (row.remote_size && row.remote_size > 0) {
+        this.hub.adjustSdUsage(address, -row.remote_size);
+      }
+      return { deleted: true, usedAddress: address };
+    } catch (err) {
+      return { deleted: false, ...this.mapCameraDeleteError(err) };
+    }
+  }
+
+  private async runPreparedCameraDeletes(
+    eligible: Array<{
+      row: { filename: string; source_dir: string; remote_size: number | null };
+      localPath: string;
+      useVerified: boolean;
+      candidates: string[];
+    }>,
+    force: boolean,
+  ): Promise<{
+    deletedVerified: number;
+    deletedUnverified: number;
+    abortedActive: boolean;
+    refused: QueueDeleteCameraRefusalDto[];
+  }> {
+    if (eligible.length === 0) {
+      return { deletedVerified: 0, deletedUnverified: 0, abortedActive: false, refused: [] };
+    }
+    const eligibleFilenames = eligible.map((e) => e.row.filename);
+    const abortedActive = await this.worker.beginCameraDelete(eligibleFilenames);
+    const unreachableKeys = new Set<string>();
+    const refused: QueueDeleteCameraRefusalDto[] = [];
+    let deletedVerified = 0;
+    let deletedUnverified = 0;
+    try {
+      for (const entry of eligible) {
+        const candKey = entry.candidates.join('|');
+        if (unreachableKeys.has(candKey)) {
+          refused.push({ filename: entry.row.filename, code: 'camera_unreachable', reason: 'camera unreachable' });
+          continue;
+        }
+        const res = await this.deleteOnePreparedRow(entry, force);
+        if (!res.deleted) {
+          if (res.code === 'camera_unreachable') unreachableKeys.add(candKey);
+          refused.push({ filename: entry.row.filename, code: res.code, reason: res.reason });
+        } else if (entry.useVerified) {
+          deletedVerified += 1;
+        } else {
+          deletedUnverified += 1;
+        }
+      }
+    } finally {
+      this.worker.endCameraDelete(eligibleFilenames);
+    }
+    this.queue.emitQueueChanged();
+    return { deletedVerified, deletedUnverified, abortedActive, refused };
   }
 
   @Post('queue/delete-camera')
   @UseGuards(CsrfGuard)
-  async deleteCamera(@Body() body: { filenames?: string[]; force?: boolean }) {
-    const filenames = body?.filenames ?? [];
-    if (filenames.length === 0) return { ok: true, deleted: 0, refused: [] };
+  async deleteCamera(@Body() body: Partial<QueueDeleteCameraRequestDto>): Promise<QueueDeleteCameraResultDto> {
+    const filenames = [...new Set(body?.filenames ?? [])];
+    if (filenames.length === 0) {
+      return { ok: true, deleted: 0, deleted_verified: 0, deleted_unverified: 0, aborted_active: false, refused: [] };
+    }
+    const force = Boolean(body?.force);
+    const allowUnverified = Boolean(body?.allow_unverified);
     const snap = this.settings.get();
     const globalCandidates = this.coordinator.orderCandidates(
       snap.ADDRESS,
@@ -313,24 +483,41 @@ export class QueueController {
       this.hub.lastState.dashcam_online ? this.hub.lastState.dashcam_address : null,
     );
     const vehicleMap = new Map((this.cameras?.list() ?? []).map((v) => [v.id, v]));
-    const rows = this.db.queryByJsonList<{ filename: string; source_dir: string; recorded_at: number | null; locked: number; camera_id: number | null }>(
-      'SELECT filename, source_dir, recorded_at, locked, camera_id FROM download_queue WHERE filename IN (SELECT value FROM json_each(?))',
+    const rows = this.db.queryByJsonList<{
+      filename: string;
+      source_dir: string;
+      recorded_at: number | null;
+      remote_size: number | null;
+      locked: number;
+      state: string;
+      manual: number;
+      camera_id: number | null;
+    }>(
+      'SELECT filename, source_dir, recorded_at, remote_size, locked, state, manual, camera_id FROM download_queue WHERE filename IN (SELECT value FROM json_each(?))',
       filenames,
     );
-    const refused: Array<{ filename: string; reason: string }> = [];
-    let deleted = 0;
 
+    const refused: QueueDeleteCameraRefusalDto[] = [];
+    const eligible: Array<{
+      row: (typeof rows)[number];
+      localPath: string;
+      useVerified: boolean;
+      candidates: string[];
+    }> = [];
     for (const r of rows) {
-      const res = await this.deleteOneQueuedRow(r, {
-        force: Boolean(body.force),
-        defaultDeleteRo: snap.DELETE_RO_AFTER_DOWNLOAD,
-        globalCandidates,
-        vehicleMap,
-      });
-      if (res.deleted) deleted += 1;
-      else refused.push({ filename: r.filename, reason: res.reason });
+      const prep = this.prepareCameraDeleteRow(r, { force, allowUnverified, globalCandidates, vehicleMap });
+      if (prep.ok) eligible.push(prep);
+      else refused.push(prep.refusal);
     }
-    this.queue.emitQueueChanged();
-    return { ok: true, deleted, refused };
+
+    const run = await this.runPreparedCameraDeletes(eligible, force);
+    return {
+      ok: true,
+      deleted: run.deletedVerified + run.deletedUnverified,
+      deleted_verified: run.deletedVerified,
+      deleted_unverified: run.deletedUnverified,
+      aborted_active: run.abortedActive,
+      refused: [...refused, ...run.refused],
+    };
   }
 }

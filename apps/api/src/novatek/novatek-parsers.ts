@@ -104,6 +104,31 @@ export function toCameraWindowsPath(filepath: string): string {
   return withDrive.toUpperCase();
 }
 
+/**
+ * Formats a camera recording path in drive form (`A:\DCIM\Movie\...`) while
+ * preserving original folder/filename casing for Novatek `cmd=4003` deletes.
+ */
+export function toCameraDrivePath(filepath: string): string {
+  const trimmed = filepath.trim();
+  const driveMatch = /^([A-Za-z]):/.exec(trimmed);
+  const drive = driveMatch ? `${driveMatch[1].toUpperCase()}:` : 'A:';
+  const rest = trimmed
+    .replace(/^[A-Za-z]:/, '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/\//g, '\\');
+  return `${drive}\\${rest}`;
+}
+
+/**
+ * Returns the trailing filename segment from a camera path (normalizing `\` to `/`).
+ */
+export function cameraPathBasename(filepath: string): string {
+  const norm = filepath.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const idx = norm.lastIndexOf('/');
+  return idx >= 0 ? norm.slice(idx + 1) : norm;
+}
+
 export function isValidJpegBuffer(buf: Buffer): boolean {
   return buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
 }

@@ -200,6 +200,38 @@ export interface ScopePreviewDto {
   would_strand: number;
 }
 
+export type QueueDeleteCameraRefusalCode =
+  | 'locked'
+  | 'ro_protected'
+  | 'not_downloaded'
+  | 'size_mismatch'
+  | 'already_gone'
+  | 'no_camera'
+  | 'camera_refused'
+  | 'camera_unreachable'
+  | 'error';
+
+export interface QueueDeleteCameraRequestDto {
+  filenames: string[];
+  allow_unverified?: boolean;
+  force?: boolean;
+}
+
+export interface QueueDeleteCameraRefusalDto {
+  filename: string;
+  reason: string;
+  code: QueueDeleteCameraRefusalCode;
+}
+
+export interface QueueDeleteCameraResultDto {
+  ok: true;
+  deleted: number;
+  deleted_verified: number;
+  deleted_unverified: number;
+  aborted_active: boolean;
+  refused: QueueDeleteCameraRefusalDto[];
+}
+
 export interface StorageUsageDto {
   mode: 'quota' | 'filesystem';
   used_bytes: number;

@@ -87,6 +87,18 @@ body {
   outline-offset: 2px;
 }
 
+/* Native modal dialog containment and backdrop */
+dialog.vs-native-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.vs-native-dialog::backdrop {
+  background: rgb(0 0 0 / 0.6);
+  backdrop-filter: blur(1px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
 /* Floating tooltip portal styles */
 .vs-tooltip-popup {
   position: fixed;

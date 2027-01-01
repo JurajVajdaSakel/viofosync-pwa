@@ -15,6 +15,7 @@ import type {
   CameraPowerOffResultDto,
   ItemProgressPayload,
   QueueDaySummaryDto,
+  QueueDeleteCameraResultDto,
   QueueItemDto,
   QueueSortMode,
   QueueStateFilter,
@@ -23,14 +24,26 @@ import type {
 import { apiErrorMsg } from '../../core/format';
 import { VehiclesStore } from '../../core/vehicles.store';
 import { WsProgressService } from '../../core/ws-progress.service';
-import { VsButtonComponent, VsIconComponent, VsMessageComponent, VsTooltipDirective } from '../../shared/ui';
+import {
+  VsButtonComponent,
+  VsIconComponent,
+  VsMessageComponent,
+  VsTooltipDirective,
+  type VsMessageSeverity,
+} from '../../shared/ui';
 import { QueueActiveCardComponent } from './queue-active-card.component';
 import { QueueBulkBarComponent } from './queue-bulk-bar.component';
 import { QueueDaySidebarComponent } from './queue-day-sidebar.component';
 import {
+  QueueDeleteCameraDialogComponent,
+  type QueueDeleteCameraConfirmEvent,
+} from './queue-delete-camera-dialog.component';
+import {
+  analyzeCameraDeleteSelection,
   countForTab,
   dayKeyOfFilename,
   estimateBacklogEta,
+  formatCameraDeleteResult,
   mergeUniqueQueueItems,
   selectionBytes,
   type QueueRowActionId,
@@ -57,6 +70,7 @@ const MAX_PRESERVED_PAGES = 5;
     QueueToolbarComponent,
     QueueBulkBarComponent,
     QueueDaySidebarComponent,
+    QueueDeleteCameraDialogComponent,
     QueueItemRowComponent,
     QueuePreviewDialogComponent,
     QueueImportPanelComponent,
@@ -120,8 +134,8 @@ const MAX_PRESERVED_PAGES = 5;
         (jumpToDay)="jumpToActiveDay($event)"
       />
 
-      @if (notice()) {
-        <vs-message severity="info">{{ notice() }}</vs-message>
+      @if (notice(); as n) {
+        <vs-message [severity]="n.severity">{{ n.text }}</vs-message>
       }
 
       <vs-queue-toolbar
@@ -147,6 +161,9 @@ const MAX_PRESERVED_PAGES = 5;
           <vs-queue-bulk-bar
             [selectedCount]="selected().size"
             [selectedBytes]="selectedBytes()"
+            [deleting]="deletingCamera()"
+            [canDeleteCamera]="canDeleteSelectedFromCamera()"
+            [deleteCameraTooltip]="deleteCameraTooltip()"
             (downloadNext)="bulkAction('/api/queue/download-next')"
             (prioritizeTop)="bulkPrioritize('top')"
             (retry)="bulkAction('/api/queue/retry')"
@@ -235,6 +252,13 @@ const MAX_PRESERVED_PAGES = 5;
 
       <vs-queue-import-panel />
       <vs-queue-preview-dialog [(visible)]="previewVisible" [(failed)]="previewFailed" [filename]="previewFilename()" />
+      <vs-queue-delete-camera-dialog
+        [(open)]="deleteDialogOpen"
+        [items]="deleteDialogItems()"
+        [deleting]="deletingCamera()"
+        [cameraOffline]="cameraOffline()"
+        (confirmed)="confirmDeleteFromCamera($event)"
+      />
     </div>
   `,
 })
@@ -261,11 +285,16 @@ export class QueueComponent implements OnInit, OnDestroy {
   readonly showParking = signal(true);
   readonly showRo = signal(true);
   readonly selected = signal<Set<string>>(new Set());
-  readonly notice = signal<string | null>(null);
+  readonly notice = signal<{ severity: VsMessageSeverity; text: string } | null>(null);
   readonly poweringOff = signal(false);
+  readonly deletingCamera = signal(false);
+  readonly deleteDialogOpen = signal(false);
+  readonly deleteDialogItems = signal<readonly QueueItemDto[]>([]);
   readonly previewVisible = signal(false);
   readonly previewFilename = signal<string | null>(null);
   readonly previewFailed = signal(false);
+
+  private deleteDialogIsBulk = false;
 
   private reloadTimer: ReturnType<typeof setTimeout> | null = null;
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -340,6 +369,25 @@ export class QueueComponent implements OnInit, OnDestroy {
   });
 
   readonly selectedBytes = computed(() => selectionBytes(this.items(), this.selected()));
+  readonly selectedDeletePlan = computed(() => {
+    const sel = this.selected();
+    if (sel.size === 0) return analyzeCameraDeleteSelection([]);
+    return analyzeCameraDeleteSelection(this.items().filter((i) => sel.has(i.filename)));
+  });
+  readonly canDeleteSelectedFromCamera = computed(() => this.selectedDeletePlan().deletableCount > 0);
+  readonly deleteCameraTooltip = computed(() => {
+    const plan = this.selectedDeletePlan();
+    if (plan.deletableCount === 0) {
+      return 'Selected clips are already deleted from the camera or were manually imported';
+    }
+    if (plan.undownloaded > 0 && plan.verified > 0) {
+      return `Delete ${plan.deletableCount} clip(s) from the camera SD card (${plan.verified} verified, ${plan.undownloaded} undownloaded)`;
+    }
+    if (plan.undownloaded > 0) {
+      return `Permanently delete ${plan.undownloaded} undownloaded clip(s) from the camera SD card`;
+    }
+    return `Delete ${plan.verified} verified clip(s) from the camera SD card`;
+  });
   readonly allVisibleSelected = computed(() => {
     const list = this.items();
     const sel = this.selected();
@@ -595,7 +643,7 @@ export class QueueComponent implements OnInit, OnDestroy {
       return;
     }
     if (action === 'delete') {
-      void this.deleteSingleFromCamera(item.filename);
+      this.openDeleteDialog([item], false);
       return;
     }
     const urlMap: Record<Exclude<QueueRowActionId, 'preview' | 'delete'>, string> = {
@@ -613,7 +661,7 @@ export class QueueComponent implements OnInit, OnDestroy {
       await firstValueFrom(this.http.post(url, { filenames: [filename] }));
       await this.reload(true);
     } catch (err: unknown) {
-      this.notice.set(apiErrorMsg(err, 'Queue action failed'));
+      this.notice.set({ severity: 'error', text: apiErrorMsg(err, 'Queue action failed') });
     }
   }
 
@@ -621,12 +669,12 @@ export class QueueComponent implements OnInit, OnDestroy {
     const filenames = [...this.selected()];
     if (filenames.length === 0) return;
     try {
-      await firstValueFrom(this.http.post(url, { filenames }));
-      this.notice.set(`Updated ${filenames.length} clip(s).`);
+      const res = await firstValueFrom(this.http.post<{ updated?: number }>(url, { filenames }));
+      this.notice.set({ severity: 'info', text: `Updated ${res.updated ?? filenames.length} clip(s).` });
       this.clearSelection();
       await this.reload(true);
     } catch (err: unknown) {
-      this.notice.set(apiErrorMsg(err, 'Bulk action failed'));
+      this.notice.set({ severity: 'error', text: apiErrorMsg(err, 'Bulk action failed') });
     }
   }
 
@@ -638,27 +686,27 @@ export class QueueComponent implements OnInit, OnDestroy {
       this.clearSelection();
       await this.reload(true);
     } catch (err: unknown) {
-      this.notice.set(apiErrorMsg(err, 'Prioritize failed'));
+      this.notice.set({ severity: 'error', text: apiErrorMsg(err, 'Prioritize failed') });
     }
   }
 
   async retryFailed(): Promise<void> {
     try {
       const res = await firstValueFrom(this.http.post<{ updated: number }>('/api/queue/retry', {}));
-      this.notice.set(`Re-queued ${res.updated} failed clip(s).`);
+      this.notice.set({ severity: 'info', text: `Re-queued ${res.updated} failed clip(s).` });
       await this.reload(true);
     } catch (err: unknown) {
-      this.notice.set(apiErrorMsg(err, 'Retry failed'));
+      this.notice.set({ severity: 'error', text: apiErrorMsg(err, 'Retry failed') });
     }
   }
 
   async prioritizeRecent(hours: number): Promise<void> {
     try {
       const res = await firstValueFrom(this.http.post<{ updated: number }>('/api/queue/prioritize-recent', { hours }));
-      this.notice.set(`Prioritized ${res.updated} clip(s) from last ${hours}h.`);
+      this.notice.set({ severity: 'info', text: `Prioritized ${res.updated} clip(s) from last ${hours}h.` });
       await this.reload(true);
     } catch (err: unknown) {
-      this.notice.set(apiErrorMsg(err, 'Prioritize recent failed'));
+      this.notice.set({ severity: 'error', text: apiErrorMsg(err, 'Prioritize recent failed') });
     }
   }
 
@@ -671,41 +719,47 @@ export class QueueComponent implements OnInit, OnDestroy {
     this.poweringOff.set(true);
     try {
       const res = await firstValueFrom(this.http.post<CameraPowerOffResultDto>('/api/camera/power-off', {}));
-      this.notice.set(res.message);
+      this.notice.set({ severity: res.ok ? 'info' : 'warn', text: res.message });
     } catch (err: unknown) {
-      this.notice.set(apiErrorMsg(err, 'Camera power-off failed'));
+      this.notice.set({ severity: 'error', text: apiErrorMsg(err, 'Camera power-off failed') });
     } finally {
       this.poweringOff.set(false);
     }
   }
 
-  private async deleteSingleFromCamera(filename: string): Promise<void> {
-    if (!window.confirm(`Delete ${filename} from the dashcam SD card?`)) return;
-    try {
-      const res = await firstValueFrom(
-        this.http.post<{ deleted: number; refused: Array<{ filename: string; reason: string }> }>('/api/queue/delete-camera', { filenames: [filename] }),
-      );
-      const reason = res.refused[0]?.reason ?? 'unknown error';
-      this.notice.set(res.deleted > 0 ? `Deleted ${filename} from camera SD card.` : `Refused: ${reason}.`);
-      await this.reload(true);
-    } catch (err: unknown) {
-      this.notice.set(apiErrorMsg(err, 'Delete from camera failed'));
-    }
+  private openDeleteDialog(items: readonly QueueItemDto[], isBulk: boolean): void {
+    if (items.length === 0) return;
+    this.deleteDialogIsBulk = isBulk;
+    this.deleteDialogItems.set([...items]);
+    this.deleteDialogOpen.set(true);
   }
 
-  async deleteFromCamera(): Promise<void> {
-    const filenames = [...this.selected()];
-    if (filenames.length === 0) return;
-    if (!window.confirm(`Delete ${filenames.length} verified clip(s) from the dashcam SD card?`)) return;
+  deleteFromCamera(): void {
+    const sel = this.selected();
+    if (sel.size === 0) return;
+    const selectedItems = this.items().filter((i) => sel.has(i.filename));
+    this.openDeleteDialog(selectedItems, true);
+  }
+
+  async confirmDeleteFromCamera(ev: QueueDeleteCameraConfirmEvent): Promise<void> {
+    this.deletingCamera.set(true);
     try {
       const res = await firstValueFrom(
-        this.http.post<{ deleted: number; refused: Array<{ filename: string; reason: string }> }>('/api/queue/delete-camera', { filenames }),
+        this.http.post<QueueDeleteCameraResultDto>('/api/queue/delete-camera', {
+          filenames: ev.filenames,
+          allow_unverified: ev.allowUnverified,
+          force: ev.force,
+        }),
       );
-      this.notice.set(`Deleted ${res.deleted}; refused ${res.refused.length}.`);
-      this.clearSelection();
+      this.notice.set(formatCameraDeleteResult(res));
+      if (this.deleteDialogIsBulk) this.clearSelection();
+      this.deleteDialogOpen.set(false);
       await this.reload(true);
     } catch (err: unknown) {
-      this.notice.set(apiErrorMsg(err, 'Delete from camera failed'));
+      this.notice.set({ severity: 'error', text: apiErrorMsg(err, 'Delete from camera failed') });
+      this.deleteDialogOpen.set(false);
+    } finally {
+      this.deletingCamera.set(false);
     }
   }
 }

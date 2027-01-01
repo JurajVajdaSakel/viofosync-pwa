@@ -16,7 +16,16 @@ import { VsButtonComponent } from '../../shared/ui';
       <vs-button label="Unskip" size="xs" severity="secondary" tooltip="Re-enable skipped clips" (clicked)="unskip.emit()" />
       <vs-button label="Lock" size="xs" severity="secondary" tooltip="Protect selected clips from retention eviction" (clicked)="lock.emit()" />
       <vs-button label="Unlock" size="xs" severity="secondary" tooltip="Allow retention eviction on selected clips" (clicked)="unlock.emit()" />
-      <vs-button label="Delete Camera" size="xs" severity="danger" icon="trash" tooltip="Delete verified clips from the camera SD card" (clicked)="deleteCamera.emit()" />
+      <vs-button
+        label="Delete from Camera"
+        size="xs"
+        severity="danger"
+        icon="trash"
+        [loading]="deleting()"
+        [disabled]="!canDeleteCamera() || deleting()"
+        [tooltip]="deleteCameraTooltip()"
+        (clicked)="deleteCamera.emit()"
+      />
       <vs-button label="Clear" size="xs" severity="secondary" [text]="true" (clicked)="clear.emit()" />
     </div>
   `,
@@ -24,6 +33,9 @@ import { VsButtonComponent } from '../../shared/ui';
 export class QueueBulkBarComponent {
   readonly selectedCount = input.required<number>();
   readonly selectedBytes = input.required<number>();
+  readonly deleting = input(false);
+  readonly canDeleteCamera = input(true);
+  readonly deleteCameraTooltip = input('Delete selected clips from the camera SD card');
 
   readonly downloadNext = output<void>();
   readonly prioritizeTop = output<void>();

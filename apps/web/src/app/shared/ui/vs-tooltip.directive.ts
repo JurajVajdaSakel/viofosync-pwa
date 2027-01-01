@@ -27,7 +27,8 @@ export class VsTooltipDirective implements OnDestroy {
     el.className = 'vs-tooltip-popup';
     el.setAttribute('role', 'tooltip');
     el.textContent = val;
-    document.body.appendChild(el);
+    const container = this.host.nativeElement.closest('dialog') ?? document.body;
+    container.appendChild(el);
     this.popup = el;
 
     const r = this.host.nativeElement.getBoundingClientRect();

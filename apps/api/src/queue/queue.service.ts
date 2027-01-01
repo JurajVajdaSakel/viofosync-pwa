@@ -550,7 +550,7 @@ export class QueueService {
     const now = Math.floor(Date.now() / 1000);
     const maxP = (this.db.sqlite.prepare('SELECT COALESCE(MAX(priority), 0) AS p FROM download_queue').get() as { p: number }).p;
     return this.runBulkByFilenames(
-      "UPDATE download_queue SET state = 'pending', requested_at = ?, priority = ?, skip_reason = NULL WHERE filename IN (SELECT value FROM json_each(?))",
+      "UPDATE download_queue SET state = 'pending', requested_at = ?, priority = ?, skip_reason = NULL WHERE state IN ('pending', 'failed', 'skipped') AND filename IN (SELECT value FROM json_each(?))",
       filenames,
       [now, maxP + 100],
     );

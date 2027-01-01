@@ -232,10 +232,10 @@ describe('SyncWorker GPS triage, DELETE_AFTER_DOWNLOAD & .import-staging recover
     expect(fs.existsSync(localFront)).toBe(true);
     expect(fs.existsSync(`${localFront}.gpx`)).toBe(true);
 
-    // Verified 4003 remote delete called ONLY for finalized older clips
+    // Verified 4003 remote delete called ONLY for finalized older clips using drive path format
     expect(deletedPaths.sort()).toEqual([
-      '/DCIM/Movie/2026_0315_120000_0001F.MP4',
-      '/DCIM/Movie/2026_0315_120000_0002R.MP4',
+      'A:\\DCIM\\Movie\\2026_0315_120000_0001F.MP4',
+      'A:\\DCIM\\Movie\\2026_0315_120000_0002R.MP4',
     ]);
 
     db.onModuleDestroy();
@@ -554,6 +554,134 @@ describe('SyncWorker GPS triage, DELETE_AFTER_DOWNLOAD & .import-staging recover
     expect(stopFail.ok).toBe(false);
     expect(cmdsSent).toEqual(['3007=1', '2001=0', '3007=0']);
     expect(autoPowerOffFlag).toBe(0);
+
+    db.onModuleDestroy();
+  });
+
+  it('aborts active downloads cleanly on beginCameraDelete and skip without marking failed, and skips held/gone clips', async () => {
+    let signalFirstDownloadStarted!: () => void;
+    const firstDownloadStarted = new Promise<void>((resolve) => {
+      signalFirstDownloadStarted = resolve;
+    });
+    let signalSkipDownloadStarted!: () => void;
+    const skipDownloadStarted = new Promise<void>((resolve) => {
+      signalSkipDownloadStarted = resolve;
+    });
+    const smallData = Buffer.alloc(128, 0xaa);
+
+    const server = http.createServer((req, res) => {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (u.searchParams.get('cmd') === '3014') {
+        res.writeHead(200, { 'content-type': 'text/xml' });
+        res.end('<Function><Cmd>2001</Cmd><Status>0</Status></Function>');
+        return;
+      }
+      if (u.pathname === '/DCIM/Movie') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end([
+          '<a href="/DCIM/Movie/2026_0315_120000_0001R.MP4"><b>2026_0315_120000_0001R.MP4</b></a><td align=right>1024 B',
+          '<a href="/DCIM/Movie/2026_0315_115900_0002R.MP4"><b>2026_0315_115900_0002R.MP4</b></a><td align=right>1024 B',
+          '<a href="/DCIM/Movie/2026_0315_115800_0003R.MP4"><b>2026_0315_115800_0003R.MP4</b></a><td align=right>128 B',
+        ].join('\n'));
+        return;
+      }
+      if (u.pathname === '/DCIM/Movie/Parking' || u.pathname === '/DCIM/Movie/RO') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if (u.pathname.endsWith('0001R.MP4') || u.pathname.endsWith('0002R.MP4')) {
+        if (req.method === 'HEAD') {
+          res.writeHead(200, { 'content-length': '1024' });
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'content-length': '1024' });
+        res.write(Buffer.alloc(64, 0x11));
+        if (u.pathname.endsWith('0001R.MP4')) signalFirstDownloadStarted();
+        else signalSkipDownloadStarted();
+        const hold = setInterval(() => {
+          if (res.destroyed) clearInterval(hold);
+        }, 50);
+        res.on('close', () => clearInterval(hold));
+        return;
+      }
+      if (u.pathname.endsWith('0003R.MP4')) {
+        if (req.method === 'HEAD') {
+          res.writeHead(200, { 'content-length': String(smallData.length) });
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'content-length': String(smallData.length) });
+        res.end(smallData);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    servers.push(server);
+    const port = (server.address() as AddressInfo).port;
+
+    const cfgDir = makeTmpDir('viofosync-abort-cfg-');
+    const recDir = makeTmpDir('viofosync-abort-rec-');
+    fs.writeFileSync(
+      path.join(cfgDir, 'config.json'),
+      JSON.stringify({ ADDRESS: `127.0.0.1:${port}`, ENABLE_SCHEDULED_SYNC: false, GPS_EXTRACT: false }),
+    );
+    process.env.CONFIG_DIR = cfgDir;
+    process.env.RECORDINGS = recDir;
+    process.env.VIOFOSYNC_DISABLE_WORKERS = '1';
+
+    const settings = new SettingsService();
+    const db = new DbService();
+    const auth = new AuthService(settings);
+    const hub = new HubService(auth);
+    const logs = new LogsService(db, hub);
+    const coord = new CameraConnectionCoordinator();
+    const novatek = new NovatekService(coord);
+    const storage = new StorageService(settings, db);
+    const derive = new DeriveService(settings, db);
+    const geocode = new GeocodeService(db, settings, logs);
+    const archive = new ArchiveService(db, settings, hub, derive, geocode, { getDefaultId: () => 1 } as never);
+    const queue = new QueueService(db, settings, hub);
+    const worker = new SyncWorkerService(
+      settings, db, queue, archive, storage, novatek, coord, hub, logs,
+      { notifyEvent: async () => ({ webhook_sent: false, push_sent: 0 }) } as never,
+    );
+
+    const cyclePromise = worker.runCycle();
+    await firstDownloadStarted;
+
+    // Abort 0001R as deleted; worker should clean .part, not mark failed, move to 0002R
+    const abortedForDelete = await worker.beginCameraDelete(['2026_0315_120000_0001R.MP4']);
+    expect(abortedForDelete).toBe(true);
+    const row1 = db.sqlite
+      .prepare("SELECT state, attempts FROM download_queue WHERE filename = '2026_0315_120000_0001R.MP4'")
+      .get() as { state: string; attempts: number };
+    expect(row1).toEqual({ state: 'pending', attempts: 0 });
+    expect(fs.existsSync(path.join(recDir, '2026-03-15', '2026_0315_120000_0001R.MP4.part'))).toBe(false);
+    // Simulate controller marking it gone before releasing the hold
+    db.sqlite.prepare("UPDATE download_queue SET state = 'gone' WHERE filename = '2026_0315_120000_0001R.MP4'").run();
+    worker.endCameraDelete(['2026_0315_120000_0001R.MP4']);
+
+    // Wait for worker to pick up 0002R, then abort it as skipped
+    await skipDownloadStarted;
+    const abortedForSkip = await worker.cancelActiveDownloadIfMatching(['2026_0315_115900_0002R.MP4'], 'skipped');
+    expect(abortedForSkip).toBe(true);
+
+    await cyclePromise;
+
+    const row2 = db.sqlite
+      .prepare("SELECT state, skip_reason, attempts FROM download_queue WHERE filename = '2026_0315_115900_0002R.MP4'")
+      .get() as { state: string; skip_reason: string | null; attempts: number };
+    expect(row2).toEqual({ state: 'skipped', skip_reason: 'user', attempts: 0 });
+
+    const row3 = db.sqlite
+      .prepare("SELECT state FROM download_queue WHERE filename = '2026_0315_115800_0003R.MP4'")
+      .get() as { state: string };
+    expect(row3.state).toBe('done');
+    expect(fs.existsSync(path.join(recDir, '2026-03-15', '2026_0315_115800_0003R.MP4'))).toBe(true);
 
     db.onModuleDestroy();
   });

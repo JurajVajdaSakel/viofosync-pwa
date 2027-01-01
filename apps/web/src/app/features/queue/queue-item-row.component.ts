@@ -8,6 +8,7 @@ import {
   buildRowSubline,
   formatEta,
   stateSeverity,
+  stateTagLabel,
   type QueueRowAction,
   type QueueRowActionId,
 } from './queue-helpers';
@@ -84,7 +85,7 @@ const ACTION_TONE_CLASS: Record<QueueRowAction['tone'], string> = {
         }
       </div>
 
-      <vs-tag [severity]="severity()" [value]="item().state" />
+      <vs-tag [severity]="severity()" [value]="tagLabel()" />
     </div>
   `,
 })
@@ -103,6 +104,7 @@ export class QueueItemRowComponent {
   readonly badges = computed(() => buildItemBadges(this.item(), true));
   readonly actions = computed(() => buildRowActions(this.item()));
   readonly severity = computed(() => stateSeverity(this.item().state));
+  readonly tagLabel = computed(() => stateTagLabel(this.item()));
   readonly subline = computed(() =>
     buildRowSubline(this.item(), this.sortMode(), this.pendingRank()),
   );

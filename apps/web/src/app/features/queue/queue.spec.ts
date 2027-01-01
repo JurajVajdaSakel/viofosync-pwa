@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { QueueDaySummaryDto, QueueItemDto, QueueSummaryDto } from '@viofosync/shared';
 import {
   QUEUE_TABS,
+  analyzeCameraDeleteSelection,
   buildItemBadges,
   buildRowActions,
   buildRowSubline,
@@ -10,10 +11,13 @@ import {
   dayCountForTab,
   dayKeyOfFilename,
   estimateBacklogEta,
+  formatCameraDeleteResult,
   formatEta,
   formatSkipReason,
+  selectCameraDeleteFilenames,
   selectionBytes,
   stateSeverity,
+  stateTagLabel,
 } from './queue-helpers';
 
 describe('queue-helpers', () => {
@@ -173,11 +177,29 @@ describe('queue-helpers', () => {
     expect(buildItemBadges(baseItem).map((b) => b.label)).toEqual(['Front', 'RO', 'P', 'Stranded', 'Next']);
     expect(buildItemBadges(baseItem, false).map((b) => b.label)).toEqual(['Front', 'RO', 'P', 'Stranded']);
 
-    expect(buildRowActions(baseItem).map((a) => a.id)).toEqual(['download-next', 'skip', 'preview']);
-    expect(buildRowActions({ ...baseItem, state: 'failed' }).map((a) => a.id)).toEqual(['retry', 'skip', 'preview']);
-    expect(buildRowActions({ ...baseItem, state: 'skipped' }).map((a) => a.id)).toEqual(['unskip']);
+    expect(buildRowActions(baseItem).map((a) => a.id)).toEqual(['download-next', 'skip', 'preview', 'delete']);
+    expect(buildRowActions({ ...baseItem, state: 'failed' }).map((a) => a.id)).toEqual(['retry', 'skip', 'preview', 'delete']);
+    expect(buildRowActions({ ...baseItem, state: 'skipped' }).map((a) => a.id)).toEqual(['unskip', 'delete']);
     expect(buildRowActions({ ...baseItem, state: 'done', locked: true }).map((a) => a.id)).toEqual(['lock', 'delete']);
-    expect(buildRowActions({ ...baseItem, state: 'downloading' })).toEqual([]);
+    expect(buildRowActions({ ...baseItem, state: 'downloading' }).map((a) => a.id)).toEqual(['skip', 'delete']);
+    expect(buildRowActions({ ...baseItem, state: 'gone' })).toEqual([]);
+    expect(buildRowActions({ ...baseItem, state: 'done', manual: true }).map((a) => a.id)).toEqual(['lock']);
+
+    expect(stateTagLabel({ ...baseItem, state: 'done' })).toBe('downloaded');
+    expect(stateTagLabel({ ...baseItem, state: 'gone', skip_reason: null })).toBe('synced');
+    expect(stateTagLabel({ ...baseItem, state: 'gone', skip_reason: 'deleted_unverified' })).toBe('deleted');
+    expect(stateTagLabel({ ...baseItem, state: 'pending' })).toBe('pending');
+
+    expect(buildRowSubline({ ...baseItem, state: 'gone', skip_reason: 'deleted_unverified' }, 'order', null)).toEqual({
+      text: 'Deleted from camera (not downloaded)',
+      danger: false,
+      tooltip: null,
+    });
+    expect(buildRowSubline({ ...baseItem, state: 'gone', skip_reason: null }, 'order', null)).toEqual({
+      text: 'Downloaded & removed from camera',
+      danger: false,
+      tooltip: null,
+    });
 
     expect(buildRowSubline({ ...baseItem, state: 'failed', attempts: 3, last_error: 'Timeout' }, 'order', null)).toEqual({
       text: 'Attempt 3 · Timeout',
@@ -200,5 +222,106 @@ describe('queue-helpers', () => {
       tooltip: null,
     });
     expect(buildRowSubline({ ...baseItem, held: false }, 'largest', 1)).toBeNull();
+  });
+
+  it('analyzes mixed camera delete selections and formats grouped refusal results', () => {
+    const base: QueueItemDto = {
+      id: 1,
+      filename: 'a.MP4',
+      source_dir: '/DCIM/Movie/a.MP4',
+      remote_size: 100,
+      recorded_at: 1,
+      camera: 'F',
+      event_type: 'normal',
+      state: 'pending',
+      priority: 0,
+      attempts: 0,
+      last_error: null,
+      enqueued_at: 1,
+      manual: false,
+      requested_at: null,
+      skip_reason: null,
+      locked: false,
+      remote_complete: null,
+      is_ro: false,
+    };
+
+    const mixed: QueueItemDto[] = [
+      { ...base, id: 1, filename: 'dl.MP4', state: 'downloading', remote_size: 500 },
+      { ...base, id: 2, filename: 'ro.MP4', state: 'pending', is_ro: true, locked: true, remote_size: 200 },
+      { ...base, id: 3, filename: 'ok.MP4', state: 'done', remote_size: 300 },
+      { ...base, id: 4, filename: 'gone.MP4', state: 'gone', remote_size: 400 },
+      { ...base, id: 5, filename: 'imp.MP4', state: 'done', manual: true, remote_size: 600 },
+      { ...base, id: 6, filename: 'ok-ro.MP4', state: 'done', is_ro: true, remote_size: 100 },
+    ];
+    const plan = analyzeCameraDeleteSelection(mixed.slice(0, 5));
+    expect(plan).toEqual({
+      total: 5,
+      verified: 1,
+      undownloaded: 2,
+      downloading: 1,
+      activeDownloadingFilename: 'dl.MP4',
+      ro: 1,
+      locked: 1,
+      protectedCount: 1,
+      unprotectedVerifiedCount: 1,
+      unprotectedUndownloadedCount: 1,
+      alreadyGone: 1,
+      manual: 1,
+      deletableCount: 3,
+      deletableBytes: 1000,
+      deletableFilenames: ['dl.MP4', 'ro.MP4', 'ok.MP4'],
+    });
+
+    expect(selectCameraDeleteFilenames(mixed, { allowUnverified: false, includeProtected: false })).toEqual(['ok.MP4']);
+    expect(selectCameraDeleteFilenames(mixed, { allowUnverified: false, includeProtected: true })).toEqual(['ok.MP4', 'ok-ro.MP4']);
+    expect(selectCameraDeleteFilenames(mixed, { allowUnverified: true, includeProtected: false })).toEqual(['dl.MP4', 'ok.MP4']);
+    expect(selectCameraDeleteFilenames(mixed, { allowUnverified: true, includeProtected: true })).toEqual(['dl.MP4', 'ro.MP4', 'ok.MP4', 'ok-ro.MP4']);
+
+    expect(
+      formatCameraDeleteResult({
+        ok: true,
+        deleted: 2,
+        deleted_verified: 0,
+        deleted_unverified: 2,
+        aborted_active: true,
+        refused: [],
+      }),
+    ).toEqual({
+      severity: 'success',
+      text: 'Deleted 2 undownloaded clip(s) from camera (stopped active download).',
+    });
+
+    expect(
+      formatCameraDeleteResult({
+        ok: true,
+        deleted: 0,
+        deleted_verified: 0,
+        deleted_unverified: 0,
+        aborted_active: false,
+        refused: [
+          { filename: 'a.MP4', code: 'not_downloaded', reason: 'not downloaded locally yet' },
+          { filename: 'b.MP4', code: 'not_downloaded', reason: 'not downloaded locally yet' },
+          { filename: 'c.MP4', code: 'ro_protected', reason: 'RO event clip is protected' },
+        ],
+      }),
+    ).toEqual({
+      severity: 'warn',
+      text: 'Deleted 0 from camera; refused 3: 2 not downloaded locally, 1 RO event protected.',
+    });
+
+    expect(
+      formatCameraDeleteResult({
+        ok: true,
+        deleted: 1,
+        deleted_verified: 1,
+        deleted_unverified: 0,
+        aborted_active: false,
+        refused: [{ filename: 'z.MP4', code: 'camera_unreachable', reason: 'camera unreachable' }],
+      }),
+    ).toEqual({
+      severity: 'warn',
+      text: 'Deleted 1 verified clip(s) from camera; refused 1: 1 camera unreachable.',
+    });
   });
 });

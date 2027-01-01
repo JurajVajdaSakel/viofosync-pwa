@@ -3,6 +3,8 @@ import {
   channelOf,
   parseViofoFilename,
   type QueueDaySummaryDto,
+  type QueueDeleteCameraRefusalCode,
+  type QueueDeleteCameraResultDto,
   type QueueItemDto,
   type QueueSortMode,
   type QueueStateFilter,
@@ -10,6 +12,7 @@ import {
 } from '@viofosync/shared';
 import type { VsSeverity } from '../../shared/ui/vs-button.component';
 import type { VsIconName } from '../../shared/ui/vs-icon.component';
+import type { VsMessageSeverity } from '../../shared/ui/vs-message.component';
 
 export interface QueueTabSpec {
   readonly id: QueueStateFilter;
@@ -35,6 +38,24 @@ export interface QueueRowSubline {
   readonly text: string;
   readonly danger: boolean;
   readonly tooltip: string | null;
+}
+
+export interface QueueCameraDeletePlan {
+  readonly total: number;
+  readonly verified: number;
+  readonly undownloaded: number;
+  readonly downloading: number;
+  readonly activeDownloadingFilename: string | null;
+  readonly ro: number;
+  readonly locked: number;
+  readonly protectedCount: number;
+  readonly unprotectedVerifiedCount: number;
+  readonly unprotectedUndownloadedCount: number;
+  readonly alreadyGone: number;
+  readonly manual: number;
+  readonly deletableCount: number;
+  readonly deletableBytes: number;
+  readonly deletableFilenames: string[];
 }
 
 export const QUEUE_TABS: readonly QueueTabSpec[] = [
@@ -193,13 +214,186 @@ export function buildItemBadges(item: QueueItemDto | null, includePriority = tru
   return badges;
 }
 
-function skipAction(filename: string): QueueRowAction {
+export function stateTagLabel(item: QueueItemDto): string {
+  if (item.state === 'done') return 'downloaded';
+  if (item.state === 'gone') {
+    return item.skip_reason === 'deleted_unverified' ? 'deleted' : 'synced';
+  }
+  return item.state;
+}
+
+interface MutableDeletePlan {
+  verified: number;
+  undownloaded: number;
+  downloading: number;
+  activeDownloadingFilename: string | null;
+  ro: number;
+  locked: number;
+  protectedCount: number;
+  unprotectedVerifiedCount: number;
+  unprotectedUndownloadedCount: number;
+  alreadyGone: number;
+  manual: number;
+  deletableBytes: number;
+  deletableFilenames: string[];
+}
+
+function recordDeletableItem(acc: MutableDeletePlan, item: QueueItemDto): void {
+  acc.deletableFilenames.push(item.filename);
+  acc.deletableBytes += item.remote_size ?? 0;
+  const isProtected = item.is_ro || item.locked;
+  acc.ro += Number(item.is_ro);
+  acc.locked += Number(item.locked);
+  acc.protectedCount += Number(isProtected);
+
+  if (item.state === 'done') {
+    acc.verified += 1;
+    acc.unprotectedVerifiedCount += Number(!isProtected);
+    return;
+  }
+  acc.undownloaded += 1;
+  acc.unprotectedUndownloadedCount += Number(!isProtected);
+  if (item.state === 'downloading') {
+    acc.downloading += 1;
+    acc.activeDownloadingFilename ??= item.filename;
+  }
+}
+
+export function analyzeCameraDeleteSelection(items: readonly QueueItemDto[]): QueueCameraDeletePlan {
+  const acc: MutableDeletePlan = {
+    verified: 0,
+    undownloaded: 0,
+    downloading: 0,
+    activeDownloadingFilename: null,
+    ro: 0,
+    locked: 0,
+    protectedCount: 0,
+    unprotectedVerifiedCount: 0,
+    unprotectedUndownloadedCount: 0,
+    alreadyGone: 0,
+    manual: 0,
+    deletableBytes: 0,
+    deletableFilenames: [],
+  };
+
+  for (const item of items) {
+    if (item.state === 'gone') acc.alreadyGone += 1;
+    else if (item.manual) acc.manual += 1;
+    else recordDeletableItem(acc, item);
+  }
+
+  return {
+    total: items.length,
+    ...acc,
+    deletableCount: acc.deletableFilenames.length,
+  };
+}
+
+export function selectCameraDeleteFilenames(
+  items: readonly QueueItemDto[],
+  opts: { allowUnverified: boolean; includeProtected: boolean },
+): string[] {
+  return items
+    .filter((item) => {
+      if (item.state === 'gone' || item.manual) return false;
+      if (!opts.includeProtected && (item.is_ro || item.locked)) return false;
+      if (!opts.allowUnverified && item.state !== 'done') return false;
+      return true;
+    })
+    .map((item) => item.filename);
+}
+
+const REFUSAL_LABELS: Record<QueueDeleteCameraRefusalCode, string> = {
+  not_downloaded: 'not downloaded locally',
+  ro_protected: 'RO event protected',
+  locked: 'locked',
+  size_mismatch: 'local/camera size mismatch',
+  already_gone: 'already deleted from camera',
+  no_camera: 'no camera configured',
+  camera_unreachable: 'camera unreachable',
+  camera_refused: 'camera refused delete',
+  error: 'failed',
+};
+
+const HARD_REFUSAL_CODES: ReadonlySet<QueueDeleteCameraRefusalCode> = new Set([
+  'camera_unreachable',
+  'camera_refused',
+  'error',
+  'size_mismatch',
+]);
+
+function formatDeletedSummary(res: QueueDeleteCameraResultDto): string {
+  if (res.deleted <= 0) return 'Deleted 0 from camera';
+  const suffix = res.aborted_active ? ' (stopped active download)' : '';
+  if (res.deleted_verified > 0 && res.deleted_unverified > 0) {
+    return `Deleted ${res.deleted} from camera (${res.deleted_verified} verified, ${res.deleted_unverified} without local copy)${suffix}`;
+  }
+  const kind = res.deleted_unverified > 0 ? 'undownloaded' : 'verified';
+  return `Deleted ${res.deleted} ${kind} clip(s) from camera${suffix}`;
+}
+
+function formatRefusedBreakdown(refused: QueueDeleteCameraResultDto['refused']): string {
+  const counts = new Map<QueueDeleteCameraRefusalCode, number>();
+  for (const r of refused) {
+    counts.set(r.code, (counts.get(r.code) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([code, count]) => `${count} ${REFUSAL_LABELS[code]}`)
+    .join(', ');
+}
+
+export function formatCameraDeleteResult(
+  res: QueueDeleteCameraResultDto,
+): { severity: VsMessageSeverity; text: string } {
+  const deletedPart = formatDeletedSummary(res);
+  if (res.refused.length === 0) {
+    return { severity: res.deleted > 0 ? 'success' : 'info', text: `${deletedPart}.` };
+  }
+  const hasHardError = res.refused.some((r) => HARD_REFUSAL_CODES.has(r.code));
+  const severity: VsMessageSeverity = res.deleted > 0 ? 'warn' : hasHardError ? 'error' : 'warn';
+  return {
+    severity,
+    text: `${deletedPart}; refused ${res.refused.length}: ${formatRefusedBreakdown(res.refused)}.`,
+  };
+}
+
+function skipAction(filename: string, tooltip = 'Skip downloading this clip'): QueueRowAction {
   return {
     id: 'skip',
     icon: 'close',
     label: `Skip ${filename}`,
-    tooltip: 'Skip downloading this clip',
+    tooltip,
     tone: 'default',
+  };
+}
+
+function deleteAction(item: QueueItemDto): QueueRowAction | null {
+  if (item.state === 'gone' || item.manual) return null;
+  const f = item.filename;
+  if (item.state === 'done') {
+    return {
+      id: 'delete',
+      icon: 'trash',
+      label: `Delete ${f} from camera`,
+      tooltip: 'Delete from camera SD card (local copy verified)',
+      tone: 'danger',
+    };
+  }
+  if (item.state === 'downloading') {
+    return {
+      id: 'delete',
+      icon: 'trash',
+      label: `Stop and delete ${f} from camera`,
+      tooltip: 'Stop download and permanently delete from camera SD card',
+      tone: 'danger',
+    };
+  }
+  return {
+    id: 'delete',
+    icon: 'trash',
+    label: `Delete ${f} from camera`,
+    tooltip: 'Permanently delete from camera SD card without downloading',
+    tone: 'danger',
   };
 }
 
@@ -213,40 +407,43 @@ function previewAction(filename: string): QueueRowAction {
   };
 }
 
-export function buildRowActions(item: QueueItemDto): QueueRowAction[] {
+function baseRowActions(item: QueueItemDto): QueueRowAction[] {
   const f = item.filename;
-  if (item.state === 'pending') {
-    return [
-      { id: 'download-next', icon: 'arrow-up', label: `Download ${f} next`, tooltip: 'Download this clip next', tone: 'accent' },
-      skipAction(f),
-      previewAction(f),
-    ];
-  }
-  if (item.state === 'failed') {
-    return [
-      { id: 'retry', icon: 'refresh', label: `Retry ${f}`, tooltip: 'Retry this failed download', tone: 'danger' },
-      skipAction(f),
-      previewAction(f),
-    ];
-  }
-  if (item.state === 'skipped') {
-    return [
-      { id: 'unskip', icon: 'play', label: `Unskip ${f}`, tooltip: 'Re-enable this skipped clip', tone: 'accent' },
-    ];
-  }
-  if (item.state === 'done') {
-    return [
-      {
+  switch (item.state) {
+    case 'pending':
+      return [
+        { id: 'download-next', icon: 'arrow-up', label: `Download ${f} next`, tooltip: 'Download this clip next', tone: 'accent' },
+        skipAction(f),
+        previewAction(f),
+      ];
+    case 'downloading':
+      return [skipAction(f, 'Stop and skip this download')];
+    case 'failed':
+      return [
+        { id: 'retry', icon: 'refresh', label: `Retry ${f}`, tooltip: 'Retry this failed download', tone: 'danger' },
+        skipAction(f),
+        previewAction(f),
+      ];
+    case 'skipped':
+      return [{ id: 'unskip', icon: 'play', label: `Unskip ${f}`, tooltip: 'Re-enable this skipped clip', tone: 'accent' }];
+    case 'done':
+      return [{
         id: 'lock',
         icon: 'lock',
         label: `${item.locked ? 'Unlock' : 'Lock'} ${f}`,
         tooltip: item.locked ? 'Unlock clip' : 'Lock against retention eviction',
         tone: item.locked ? 'warn' : 'default',
-      },
-      { id: 'delete', icon: 'trash', label: `Delete ${f} from camera`, tooltip: 'Delete verified clip from camera SD card', tone: 'danger' },
-    ];
+      }];
+    default:
+      return [];
   }
-  return [];
+}
+
+export function buildRowActions(item: QueueItemDto): QueueRowAction[] {
+  const actions = baseRowActions(item);
+  const del = deleteAction(item);
+  if (del) actions.push(del);
+  return actions;
 }
 
 export function buildRowSubline(
@@ -254,6 +451,15 @@ export function buildRowSubline(
   sortMode: QueueSortMode,
   pendingRank: number | null,
 ): QueueRowSubline | null {
+  if (item.state === 'gone') {
+    return {
+      text: item.skip_reason === 'deleted_unverified'
+        ? 'Deleted from camera (not downloaded)'
+        : 'Downloaded & removed from camera',
+      danger: false,
+      tooltip: null,
+    };
+  }
   if (item.state === 'failed') {
     const err = item.last_error?.trim() ?? '';
     return {

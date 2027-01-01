@@ -57,6 +57,13 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
   private stopped = false;
   private readonly lastVoltageAlertAt = new Map<string, number>();
   private readonly lastClockSyncByAddr = new Map<string, number>();
+  private readonly deletingFilenames = new Map<string, number>();
+  private activeDownload: {
+    filename: string;
+    controller: AbortController;
+    cancelReason: 'deleted' | 'skipped' | null;
+    settled: Promise<void>;
+  } | null = null;
 
   constructor(
     @Inject(SettingsService) private readonly settings: SettingsService,
@@ -87,12 +94,40 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
 
   onModuleDestroy(): void {
     this.stopped = true;
+    this.activeDownload?.controller.abort();
     if (this.unsubSyncTrigger) {
       this.unsubSyncTrigger();
       this.unsubSyncTrigger = null;
     }
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+  }
+
+  async cancelActiveDownloadIfMatching(
+    filenames: readonly string[],
+    reason: 'deleted' | 'skipped',
+  ): Promise<boolean> {
+    const active = this.activeDownload;
+    if (!active || !filenames.includes(active.filename)) return false;
+    active.cancelReason = reason;
+    active.controller.abort(new Error(`Download cancelled (${reason})`));
+    await active.settled;
+    return true;
+  }
+
+  async beginCameraDelete(filenames: readonly string[]): Promise<boolean> {
+    for (const f of filenames) {
+      this.deletingFilenames.set(f, (this.deletingFilenames.get(f) ?? 0) + 1);
+    }
+    return this.cancelActiveDownloadIfMatching(filenames, 'deleted');
+  }
+
+  endCameraDelete(filenames: readonly string[]): void {
+    for (const f of filenames) {
+      const next = (this.deletingFilenames.get(f) ?? 0) - 1;
+      if (next <= 0) this.deletingFilenames.delete(f);
+      else this.deletingFilenames.set(f, next);
+    }
   }
 
   private resolveSyncTargets(snap: SettingsSnapshot): SyncTarget[] {
@@ -238,7 +273,7 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
           this.db.sqlite
             .prepare(
               `UPDATE download_queue SET state = 'skipped', skip_reason = 'geofence'
-               WHERE id = ? OR (state = 'pending' AND requested_at IS NULL AND recorded_at IS NOT NULL AND abs(recorded_at - ?) <= 3${camClause.sql})`,
+               WHERE (id = ? AND state = 'pending') OR (state = 'pending' AND requested_at IS NULL AND recorded_at IS NOT NULL AND abs(recorded_at - ?) <= 3${camClause.sql})`,
             )
             .run(item.id, item.recorded_at ?? parsed.timestamp, ...camClause.params);
           return { skipped: true };
@@ -309,6 +344,55 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private applyDownloadCancellation(id: number, reason: 'deleted' | 'skipped'): void {
+    if (reason === 'deleted') {
+      this.db.sqlite.prepare("UPDATE download_queue SET state = 'pending' WHERE id = ? AND state = 'downloading'").run(id);
+      return;
+    }
+    this.db.sqlite
+      .prepare("UPDATE download_queue SET state = 'skipped', skip_reason = 'user', last_error = NULL WHERE id = ? AND state = 'downloading'")
+      .run(id);
+  }
+
+  private emitDownloadProgress(filename: string, done: number, total: number, startedAt: number): void {
+    const elapsedS = Math.max(0.1, (Date.now() - startedAt) / 1000);
+    const speedBps = Math.round(done / elapsedS);
+    const etaS = total > done && speedBps > 0 ? Math.round((total - done) / speedBps) : total > 0 && done >= total ? 0 : null;
+    this.hub.broadcast({
+      type: 'item_progress',
+      data: { filename, bytes_done: done, total_bytes: total, speed_bps: speedBps, eta_s: etaS },
+    });
+  }
+
+  private async finalizeDownloadedItem(
+    address: string,
+    item: PendingQueueRow,
+    dest: string,
+    parsed: ParsedFilename | null,
+    ro: boolean,
+    target: SyncTarget,
+    snap: SettingsSnapshot,
+  ): Promise<void> {
+    this.db.sqlite
+      .prepare("UPDATE download_queue SET state = 'done', finished_at = ?, last_error = NULL WHERE id = ?")
+      .run(Math.floor(Date.now() / 1000), item.id);
+    if (snap.GPS_EXTRACT && parsed?.isGpsLens) {
+      const anomalies = await this.extractLocalGpx(dest, parsed, snap.ANOMALY_BRAKE_G);
+      if (anomalies > 0) {
+        void this.notify.notifyEvent(
+          'anomaly_detected',
+          'Hard Braking / Anomaly Detected',
+          `Detected ${anomalies} GPS anomaly event(s) in ${item.filename}`,
+        );
+      }
+    }
+    this.archive.indexSingleFile(dest, target.id);
+    if (ro) {
+      void this.notify.notifyEvent('ro_synced', 'RO Event Clip Synced', `Downloaded ${item.filename}`);
+    }
+    await this.maybeDeleteAfterDownload(address, item, dest, ro, target);
+  }
+
   private async downloadAndFinalizeItem(
     address: string,
     item: PendingQueueRow,
@@ -319,7 +403,22 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     now: number,
   ): Promise<void> {
     const dest = this.queue.destPathFor(item.filename, item.recorded_at ?? now, ro);
-    this.db.sqlite.prepare("UPDATE download_queue SET state = 'downloading', started_at = ? WHERE id = ?").run(now, item.id);
+    const claim = this.db.sqlite
+      .prepare("UPDATE download_queue SET state = 'downloading', started_at = ? WHERE id = ? AND state IN ('pending', 'failed')")
+      .run(now, item.id);
+    if (claim.changes === 0) return;
+
+    let resolveSettled!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
+    const entry: NonNullable<SyncWorkerService['activeDownload']> = {
+      filename: item.filename,
+      controller: new AbortController(),
+      cancelReason: null,
+      settled,
+    };
+    this.activeDownload = entry;
     this.hub.updateStatus({ active_file: item.filename });
     this.queue.emitQueueChanged();
     const downloadStartedAt = Date.now();
@@ -328,45 +427,36 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
       await this.novatek.downloadFile(address, item.source_dir, dest, {
         expectedSize: item.remote_size,
         timeoutMs: Math.max(15_000, snap.TIMEOUT * 1000),
+        signal: entry.controller.signal,
         onProgress: (done, total) => {
           const nowMs = Date.now();
           if (nowMs - lastProgressAt < 250 && (total === 0 || done < total)) return;
           lastProgressAt = nowMs;
-          const elapsedS = Math.max(0.1, (nowMs - downloadStartedAt) / 1000);
-          const speedBps = Math.round(done / elapsedS);
-          const etaS = total > done && speedBps > 0 ? Math.round((total - done) / speedBps) : total > 0 && done >= total ? 0 : null;
-          this.hub.broadcast({
-            type: 'item_progress',
-            data: { filename: item.filename, bytes_done: done, total_bytes: total, speed_bps: speedBps, eta_s: etaS },
-          });
+          this.emitDownloadProgress(item.filename, done, total, downloadStartedAt);
         },
       });
-      this.db.sqlite
-        .prepare("UPDATE download_queue SET state = 'done', finished_at = ?, last_error = NULL WHERE id = ?")
-        .run(Math.floor(Date.now() / 1000), item.id);
-      if (snap.GPS_EXTRACT && parsed?.isGpsLens) {
-        const anomalies = await this.extractLocalGpx(dest, parsed, snap.ANOMALY_BRAKE_G);
-        if (anomalies > 0) {
-          void this.notify.notifyEvent(
-            'anomaly_detected',
-            'Hard Braking / Anomaly Detected',
-            `Detected ${anomalies} GPS anomaly event(s) in ${item.filename}`,
-          );
+      if (entry.cancelReason) {
+        try {
+          fs.unlinkSync(dest);
+        } catch {
+          // Ignore
         }
+        this.applyDownloadCancellation(item.id, entry.cancelReason);
+        return;
       }
-      this.archive.indexSingleFile(dest, target.id);
-      if (ro) {
-        void this.notify.notifyEvent('ro_synced', 'RO Event Clip Synced', `Downloaded ${item.filename}`);
-      }
-      await this.maybeDeleteAfterDownload(address, item, dest, ro, target);
+      await this.finalizeDownloadedItem(address, item, dest, parsed, ro, target, snap);
     } catch (err) {
-      this.db.sqlite
-        .prepare("UPDATE download_queue SET state = 'failed', attempts = attempts + 1, last_attempt_at = ?, last_error = ? WHERE id = ?")
-        .run(Math.floor(Date.now() / 1000), err instanceof Error ? err.message : String(err), item.id);
-    } finally {
-      if (this.hub.lastState.active_file === item.filename) {
-        this.hub.updateStatus({ active_file: null });
+      if (entry.cancelReason) {
+        this.applyDownloadCancellation(item.id, entry.cancelReason);
+      } else {
+        this.db.sqlite
+          .prepare("UPDATE download_queue SET state = 'failed', attempts = attempts + 1, last_attempt_at = ?, last_error = ? WHERE id = ?")
+          .run(Math.floor(Date.now() / 1000), err instanceof Error ? err.message : String(err), item.id);
       }
+    } finally {
+      if (this.activeDownload === entry) this.activeDownload = null;
+      if (this.hub.lastState.active_file === item.filename) this.hub.updateStatus({ active_file: null });
+      resolveSettled();
     }
   }
 
@@ -406,6 +496,11 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     for (const item of items) {
       if (this.stopped) break;
+      if (this.deletingFilenames.has(item.filename)) continue;
+      const cur = this.db.sqlite
+        .prepare('SELECT state FROM download_queue WHERE id = ?')
+        .get(item.id) as { state: string } | undefined;
+      if (!cur || cur.state !== 'pending') continue;
       const ro = isRoSource(item.source_dir);
       if (this.shouldSkipPendingItem(item, ro, scope, recordState, newestTs)) continue;
       const parsed = parseViofoFilename(item.filename);
@@ -460,12 +555,19 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
       await this.runTriagePass(address, candidates, scope, recordState, newestTs, target, snap, now);
     }
 
-    const activeQueue = this.queryRetryablePending(snap.MAX_DOWNLOAD_ATTEMPTS, retryCutoff, target);
-    for (const item of activeQueue) {
-      if (this.stopped || this.isDiskCritical(snap)) break;
-      const ro = isRoSource(item.source_dir);
-      if (this.shouldSkipPendingItem(item, ro, scope, recordState, newestTs)) continue;
-      await this.handleOnePendingDownload(address, item, target, snap, now);
+    const processedIds = new Set<number>();
+    while (!this.stopped && !this.isDiskCritical(snap)) {
+      const dynamicRetryCutoff = Math.floor(Date.now() / 1000) - 60;
+      const activeQueue = this.queryRetryablePending(snap.MAX_DOWNLOAD_ATTEMPTS, dynamicRetryCutoff, target);
+      const next = activeQueue.find((item) => {
+        if (processedIds.has(item.id)) return false;
+        if (this.deletingFilenames.has(item.filename)) return false;
+        const ro = isRoSource(item.source_dir);
+        return !this.shouldSkipPendingItem(item, ro, scope, recordState, newestTs);
+      });
+      if (!next) break;
+      processedIds.add(next.id);
+      await this.handleOnePendingDownload(address, next, target, snap, now);
     }
   }
 
@@ -596,6 +698,7 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     newestTs: number,
     maxAttempts: number,
   ): boolean {
+    if (this.deletingFilenames.size > 0) return true;
     const camClause = this.targetCameraClause(target);
     const rows = this.db.sqlite
       .prepare(
